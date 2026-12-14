@@ -126,45 +126,75 @@ def check_context():
 def resume_latest():
     check_context()
     endpoint = f"repos/{REPOSITORY}"
-    release = publisher.find_release(endpoint, "v4.4.5")
-    if release is None or not release["draft"]:
-        return
     commit = os.environ["GITHUB_SHA"]
-    if release["target_commitish"] == commit:
+    release_id = 482158475
+    release = publisher.api(f"{endpoint}/releases/{release_id}")
+    if release["id"] != release_id:
+        raise ValueError("The reviewed release identity changed.")
+    if not release["draft"]:
+        if release["tag_name"] != "v4.4.5":
+            raise ValueError("The reviewed release was published under another tag.")
+        publisher.publish(ROOT / "dist", release_id=release_id)
         return
-    old_commit = "f47764620fdd420c228354a9ad66cab7195781f0"
-    if release["id"] != 482158475 or release["target_commitish"] != old_commit or release["assets"]:
-        raise ValueError("The reviewed empty draft changed; manual review is required.")
-    if publisher.api(f"{endpoint}/git/ref/tags/v4.4.5", missing_ok=True) is not None:
-        raise ValueError("An existing tag prevents retargeting the reviewed draft.")
-    # The only allowed draft migration preserves the already-tested runtime ZIP.
-    with tempfile.TemporaryDirectory(prefix="mailflow-draft-") as folder:
-        source = Path(folder) / "source"
-        source.mkdir()
-        for name, content in snapshot(old_commit).items():
-            path = source / name
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_bytes(content)
-        old_archive, _ = builder.build(source, Path(folder) / "dist")
-        current = ROOT / "dist/MailFlow-Monitor-v4.4.5.zip"
-        if old_archive.read_bytes() != current.read_bytes():
-            raise ValueError("Draft migration would change the tested runtime archive.")
-    notes = (
-        "## Changes\n\n"
-        "- Contextual help bubbles on statuses, tests, measurements and charts.\n"
-        "- Hover, keyboard-focus and touch support, with configured threshold explanations.\n"
-        "- Public README, operations guide and MIT license.\n"
-        "- Linux and Windows CI, deterministic packages and tested release automation.\n\n"
-        "## Validation\n\nAll 14 monitoring regression suites passed on Linux and Windows. "
-        "Release tooling regression checks also passed. Tests use offline fixtures.\n\n"
-        "## Upgrade\n\nPreserve your deployed config.ini and private log directory. "
-        "Replace the scripts and complete lib directory together, then run the monitor.\n"
-    )
-    updated = json.loads(publisher.gh("api", "--method", "PATCH", f"{endpoint}/releases/{release['id']}",
-                                    "-f", f"target_commitish={commit}", "-f", f"body={notes}"))
-    if updated["id"] != release["id"] or not updated["draft"] or updated["assets"] or updated["target_commitish"] != commit:
-        raise ValueError("Draft migration did not return the expected state.")
-    print("Resumed the reviewed empty draft with an identical runtime package.", flush=True)
+
+    old_commit = "ffa102069ca5ddaac7462a3ec65f1455f1abe9af"
+    original_state = (release["target_commitish"] == old_commit
+                      and release["tag_name"] == "untagged-453391ed172413c54e32"
+                      and not release["assets"])
+    resumed_state = (release["target_commitish"] == commit
+                     and release["tag_name"] == "v4.4.5")
+    if not original_state and not resumed_state:
+        raise ValueError("The reviewed draft changed; manual review is required.")
+
+    # Remove only the duplicate empty draft created by the interrupted import.
+    duplicate_id = 482184640
+    duplicate = publisher.api(f"{endpoint}/releases/{duplicate_id}", missing_ok=True)
+    if duplicate is not None:
+        if (duplicate["id"] != duplicate_id or not duplicate["draft"]
+                or duplicate["target_commitish"] != old_commit
+                or duplicate["tag_name"] != "v4.4.5" or duplicate["assets"]):
+            raise ValueError("The duplicate draft changed; refusing to delete it.")
+        publisher.api(f"{endpoint}/releases/{duplicate_id}", method="DELETE")
+        if publisher.api(f"{endpoint}/releases/{duplicate_id}", missing_ok=True) is not None:
+            raise ValueError("The duplicate draft was not removed.")
+
+    if original_state:
+        tag = publisher.api(f"{endpoint}/git/ref/tags/v4.4.5", missing_ok=True)
+        if tag is not None and publisher.api(f"{endpoint}/commits/v4.4.5")["sha"] != commit:
+            raise ValueError("An existing tag points to another commit.")
+        with tempfile.TemporaryDirectory(prefix="mailflow-draft-") as folder:
+            source = Path(folder) / "source"
+            source.mkdir()
+            for name, content in snapshot(old_commit).items():
+                path = source / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(content)
+            old_archive, _ = builder.build(source, Path(folder) / "dist")
+            current = ROOT / "dist/MailFlow-Monitor-v4.4.5.zip"
+            if old_archive.read_bytes() != current.read_bytes():
+                raise ValueError("Draft migration would change the tested runtime archive.")
+
+        publisher.ensure_tag(endpoint, "v4.4.5", commit)
+        notes = (
+            "## Changes\n\n"
+            "- Contextual help bubbles on statuses, tests, measurements and charts.\n"
+            "- Hover, keyboard-focus and touch support, with configured threshold explanations.\n"
+            "- Public README, operations guide and MIT license.\n"
+            "- Linux and Windows CI, deterministic packages and tested release automation.\n\n"
+            "## Validation\n\nAll 14 monitoring regression suites passed on Linux and Windows. "
+            "Release tooling regression checks also passed. Tests use offline fixtures.\n\n"
+            "## Upgrade\n\nPreserve your deployed config.ini and private log directory. "
+            "Replace the scripts and complete lib directory together, then run the monitor.\n"
+        )
+        updated = publisher.api(f"{endpoint}/releases/{release_id}", method="PATCH", payload={
+            "tag_name": "v4.4.5", "target_commitish": commit,
+            "name": "MailFlow Monitor 4.4.5", "body": notes,
+        })
+        if (updated["id"] != release_id or not updated["draft"] or updated["assets"]
+                or updated["tag_name"] != "v4.4.5" or updated["target_commitish"] != commit):
+            raise ValueError("Draft migration did not return the expected state.")
+        print("Restored the reviewed draft with an identical runtime package.", flush=True)
+    publisher.publish(ROOT / "dist", release_id=release_id)
 
 
 def publish_history():
@@ -189,3 +219,4 @@ if __name__ == "__main__":
     except (OSError, ValueError, RuntimeError, KeyError, subprocess.CalledProcessError) as error:
         print(f"Historical release import failed: {error}", file=sys.stderr)
         sys.exit(1)
+
