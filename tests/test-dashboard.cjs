@@ -3,7 +3,7 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const {enableDashboardTabs,tenantQueueReading,tenantQueueHistory,tenantQueueTrend,traceInterval,transportIntervals,intervalDailyPeaks,intervalMetric,intervalMetrics,tenantHour,tenantHours,tenantDailyPeaks,hourlyMetric,tenantMetrics,timestampMillis,localClock,formatTraceRange,shiftDay,scheduleState,historyFor,summarize,categories,keys,coreKeys,observationMax,traceSampleAverage}=require('../lib/status-script.js');
+const {failureHistory,failurePage,enableDashboardTabs,tenantQueueReading,tenantQueueHistory,tenantQueueTrend,traceInterval,transportIntervals,intervalDailyPeaks,intervalMetric,intervalMetrics,tenantHour,tenantHours,tenantDailyPeaks,hourlyMetric,tenantMetrics,timestampMillis,localClock,formatTraceRange,shiftDay,scheduleState,historyFor,summarize,categories,keys,coreKeys,observationMax,traceSampleAverage}=require('../lib/status-script.js');
 const settings={StartTime:'07:00',EndTime:'20:00',IntervalMinutes:10,MaxRunSeconds:540};
 const at=s=>new Date(s);
 const state=(now,start,finish)=>scheduleState(at(now),start,finish,settings,900);
@@ -217,6 +217,13 @@ assert.equal(queueSummary.queues.get(pollEnd+2*tenMinutes),null);
 assert.equal(queueSummary.intervals.size,1);
 assert.equal(queueSummary.daily.at(-1).intervalPeaks.tenantPending,14);
 assert.equal(queueSummary.daily.at(-1).intervalPeaks.pending,15);
+// During an upgrade all three sources can overlap on one day. Identically named
+// series keep the counts and grouping of their own source, including real zeroes.
+const mixedDay = historyFor({Runs:[...queueRuns, later,
+  run('2026-12-04T07:00:00Z', {TraceQuery:'Passed',QuarantineQuery:'Passed'}, {Transport:nextHour,Quarantine:q1})
+]}, 7, new Date(pollAsOf), settings).daily.at(-1);
+assert.deepEqual([mixedDay.intervalPeaks.pending, mixedDay.tenantPeaks.pending, mixedDay.observations.pending], [15, 0, 3]);
+assert.deepEqual([mixedDay.intervalPeaks.quarantine, mixedDay.tenantPeaks.quarantine, mixedDay.observations.quarantine], [undefined, 3, 1]);
 assert.equal(queueSummary.groups.at(-2).fail,2);
 assert.equal(tenantQueueTrend(readQueue,queueSummary.queues,10).delta,14);
 assert.deepEqual(tenantQueueTrend(readQueue,new Map(),10).trend,[14]);
@@ -271,8 +278,42 @@ assert.equal(earlierOnly.runs, 0);
 assert.equal(earlierOnly.validRuns, 1);
 assert.equal(earlierOnly.invalidRuns, 0);
 
-const tabNames = ['Monitoring history', 'Service checks', 'Tenant mail flow'];
-const panelIds = ['monitoring-history', 'service-checks', 'tenant-mail-flow'];
+// Every failed/timed-out/mismatched test appears once, including legacy and transport runs.
+const oldFailure = run('2026-11-03T23:59:50Z', {QuarantineDisposition:'Failed'});
+const multiFailure = run('2026-12-04T06:15:00Z', {
+  GraphMail:'Timeout', TraceQuery:'Mismatch', MailCleanup:'Skipped', TenantQueueQuery:'Failed'
+});
+multiFailure.Checks.GraphMail.CheckedUtc = '2026-12-04T06:15:09.9999999Z';
+multiFailure.Checks.GraphMail.Message = 'private error';
+multiFailure.Checks.TraceQuery.CheckedUtc = '2026-12-04T06:15:02Z';
+multiFailure.Checks.TenantQueueQuery.CheckedUtc = 'invalid';
+multiFailure.Checks['private-test-key'] = {Status:'Failed'};
+const log = failureHistory([oldFailure, a, multiFailure, abort, null, future], generated);
+assert.equal(log.validRuns, 4);
+assert.deepEqual(log.entries, [
+  {key:'TenantQueueQuery', time:Date.parse(multiFailure.FinishedUtc)},
+  {key:'GraphMail', time:Date.parse('2026-12-04T06:15:09.999Z')},
+  {key:'TraceQuery', time:Date.parse('2026-12-04T06:15:02Z')},
+  {key:'QuarantineDisposition', time:Date.parse(oldFailure.FinishedUtc)}
+]);
+const autumn = [
+  run('2026-10-25T00:58:00Z', {SMTP:'Failed'}),
+  run('2026-10-25T01:01:00Z', {GraphMail:'Timeout'})
+];
+const repeatedHour = failureHistory(autumn, generated).entries;
+assert.deepEqual(repeatedHour.map(e => e.key), ['GraphMail','SMTP']);
+assert.deepEqual(repeatedHour.map(e => localClock(new Date(e.time),'Europe/Stockholm').time), ['02:01:15','02:58:15']);
+assert.deepEqual(repeatedHour.map(e => localClock(new Date(e.time),'Asia/Tokyo').time), ['10:01:15','09:58:15']);
+assert.equal(localClock(new Date(log.entries.at(-1).time),'America/New_York').key, '2026-11-03');
+assert.deepEqual(failureHistory([abort, a], generated).entries, []);
+const paged = Array.from({length:51}, (_,i) => i);
+assert.deepEqual(failurePage(paged, -2), {page:1,pages:3,entries:paged.slice(0,25)});
+assert.deepEqual(failurePage(paged, 2), {page:2,pages:3,entries:paged.slice(25,50)});
+assert.deepEqual(failurePage(paged, 4), {page:3,pages:3,entries:[50]});
+assert.equal(failurePage(paged.slice(0,50), 3).page, 2);
+
+const tabNames = ['Monitoring history', 'Service checks', 'Tenant mail flow', 'Failed tests'];
+const panelIds = ['monitoring-history', 'service-checks', 'tenant-mail-flow', 'failed-tests'];
 
 function tabFixture(hash = '') {
   // Use real EventTargets to exercise the production handlers without a browser dependency.
@@ -326,7 +367,7 @@ fixture.tabs[1].dispatchEvent(new Event('click'));
 fixture.check(1);
 assert.equal(fixture.win.location.hash, '#service-checks');
 tabFixture(fixture.win.location.hash).check(1); // Reload from the selected tab URL.
-for (const [index, key, expected] of [[1,'End',2],[2,'ArrowRight',0],[0,'ArrowLeft',2],[2,'Home',0]]) {
+for (const [index, key, expected] of [[1,'End',3],[3,'ArrowRight',0],[0,'ArrowLeft',3],[3,'Home',0]]) {
   assert.ok(fixture.key(index, key));
   fixture.check(expected);
   assert.equal(fixture.focused(), fixture.tabs[expected].id);
@@ -340,9 +381,10 @@ fixture.win.dispatchEvent(new Event('hashchange'));
 fixture.check(2);
 assert.equal(fixture.helpReturn.getAttribute('href'), '#tenant-mail-flow');
 assert.equal(tabFixture('#test-help').helpReturn.getAttribute('href'), '#monitoring-history');
+tabFixture('#failed-tests').check(3);
 tabFixture('#unknown').check(0);
 
-const chartHeadings = ['Service group performance','Average response time','Failed tests','Transport history'];
+const chartHeadings = ['Service group performance','Average response time','Failed tests','Transport per run','Hourly quarantine and transport'];
 for (const file of ['lib/status-template.html','example-status.html']) {
   const html = fs.readFileSync(path.join(__dirname, '..', file), 'utf8');
   const snapshot = html.match(/<script type="application\/json" id="dashboard-history">([\s\S]*?)<\/script>/);
@@ -374,6 +416,10 @@ for (const file of ['lib/status-template.html','example-status.html']) {
   assert.deepEqual(indicators, ['End-to-end status', 'Overall service status'], `${file}: two distinct statuses must lead the summary`);
   assert.deepEqual(Array.from(sections[1].matchAll(/data-metric="([^"]+)"/g), m => m[1]),
     ['delivery','graph','imap','calendar','contacts'], `${file}: show all five KPIs immediately below status`);
+  const failureTable = main.match(/<table aria-label="Failed test history">([\s\S]*?)<\/table>/)[1];
+  const failureColumns = Array.from(failureTable.matchAll(/<th scope="col">([^<]+)<\/th>/g), match => match[1]);
+  assert.deepEqual(failureColumns, ['Date','Time','Test']);
+  assert.match(main, /<nav [^>]*aria-label="Failed test history pages"/);
   const tablist = main.match(/<div\b[^>]*role="tablist"[^>]*>([\s\S]*?)<\/div>/);
   assert.ok(tablist && /\bhidden\b/.test(tablist[0].split('>')[0]), file + ': controls are hidden until enhanced');
   const tabs = Array.from(tablist[1].matchAll(/<button\b[^>]*role="tab"[^>]*aria-controls="([^"]+)"[^>]*>([^<]+)<\/button>/g));
@@ -385,6 +431,12 @@ for (const file of ['lib/status-template.html','example-status.html']) {
   assert.ok(panels.every(match => match.index > tablist.index && !/\bhidden\b/.test(match[0])), file + ': static sections accessible without JS');
   const cards = Array.from(main.matchAll(/<(?:article|div|section)\b[^>]*class="[^"]*\bchart-panel\b[^"]*"[^>]*>[\s\S]*?<h3[^>]*>([^<]+)<\/h3>/gi), m => m[1]);
   assert.deepEqual(cards, chartHeadings, `${file}: graph order must hold in the document and on mobile`);
+  assert.doesNotMatch(main, /id="trace-scope"/);
+  for (const id of ['transport','hourly']) {
+    assert.match(main, new RegExp('<div id="' + id + '-chart" class="chart"></div>'));
+    assert.match(main, new RegExp('<div id="' + id + '-legend" class="legend" role="group"'));
+  }
+  assert.match(main, /<details[^>]+id="probe-history" hidden>\s*<summary>Legacy synthetic probes<\/summary>[\s\S]*?id="probe-chart"[\s\S]*?<\/details>/);
   assert.doesNotMatch(main, /Daily data table|id="daily-(?:details|header|rows)"/i);
 }
 console.log('Dashboard arithmetic, dates, service groups, trace gaps, tab navigation, KPI order and graph layout checks passed.');

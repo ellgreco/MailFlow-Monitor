@@ -114,7 +114,6 @@ a, summary { color: var(--color-tertiary); text-underline-offset: .2em; }
 .trace-metric .spark { grid-column: 2; grid-row: 1; max-width: 3rem; }
 .trace-facts { border-block-start: 1px solid var(--sk-color-border-subtle); padding-block-start: var(--sk-space-12); }
 .history-details summary { inline-size: fit-content; padding-block: var(--sk-space-4); font-size: var(--sk-font-size-body-sm); }
-#trace-scope-label { margin-block-start: var(--sk-space-8); }
 
 .trends, .checks-panel { margin-block-start: var(--sk-space-16); }
 .section-heading, .group-actions, .range-label { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sk-space-8) var(--sk-space-12); }
@@ -124,6 +123,7 @@ a, summary { color: var(--color-tertiary); text-underline-offset: .2em; }
 .subtle, .history-note { color: var(--sk-color-text-secondary); font-size: var(--sk-font-size-body-sm); line-height: var(--sk-line-height-body-sm); }
 .history-note, .chart-hint, .group-help, .subtle { margin-block-start: var(--sk-space-4); }
 .trend-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 28rem), 1fr)); gap: var(--sk-space-20); margin-block-start: var(--sk-space-16); }
+.failure-panel { grid-column: 1 / -1; }
 .chart-panel { padding: var(--sk-space-20); }
 .chart-panel > .sk-card__title { flex: none; }
 .chart-panel h3 { font-size: var(--sk-font-size-heading-md); line-height: var(--sk-line-height-heading-md); }
@@ -161,6 +161,10 @@ thead th { background: var(--sk-color-surface-subtle); font-weight: var(--sk-fon
 tbody th { font-weight: var(--sk-font-weight-regular); }
 tbody th, tbody td { border-block-start: 1px solid var(--sk-color-border-subtle); }
 th:last-child, td:last-child, .history-details td:not(:first-child), .history-details th:not(:first-child) { text-align: end; font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+.failure-log :is(th,td):last-child { text-align: start; white-space: normal; }
+.failure-log :is(th,td):nth-child(-n+2) { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.failure-log-pages { display: flex; align-items: center; justify-content: end; flex-wrap: wrap; gap: var(--sk-space-12); margin-block-start: var(--sk-space-16); font-size: var(--sk-font-size-body-sm); }
 
 .group-actions { gap: var(--sk-space-8); }
 .group-actions button { color: var(--color-primary); }
@@ -226,6 +230,10 @@ th:last-child, td:last-child, .history-details td:not(:first-child), .history-de
   .group-status { grid-row: 1 / span 2; grid-column: 3; }
   .group-content { padding-inline: var(--sk-space-6); }
   th, td { padding: var(--sk-space-8) var(--sk-space-6); }
+}
+@media (max-width: 29rem) {
+  .dashboard-tabs { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .guide-link { align-self: center; }
 }
 @media (forced-colors: active) {
   .progress-track { outline: 1px solid CanvasText; }

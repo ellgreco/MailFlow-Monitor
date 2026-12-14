@@ -29,6 +29,8 @@ try {
     $current.Checks.IMAPMail.Status='Timeout';$current.Checks.IMAPMail.DurationSeconds=300;$current.Status='Degraded';$current.ImapVisibleSeconds=$null
     $older=New-Fixture '2026-11-05T06:00:00Z'
     $older.Version='4.2.4'
+    $older.Checks.Calendar.Status='Mismatch'
+    $older.Checks.Calendar.CheckedUtc='2026-11-05T07:00:01.2345678+01:00'
     $interrupted=New-Fixture '2026-12-03T08:00:00Z' 'mailbox-fixture' 'TimedOut'
     $expired=New-Fixture '2026-11-04T22:59:59Z'
     $other=New-Fixture '2026-12-03T10:00:00Z' 'another-mailbox'
@@ -39,6 +41,9 @@ try {
     $history=Get-StatisticsHistory -Directory $temp -CurrentReport $current -Settings @{RetentionDays=30} -Now $now
     if (@($history.Runs).Count -ne 3) { throw 'Unexpected retention, mailbox isolation or duplicate count.' }
     if ($history.UnreadableReports -ne 1) { throw 'Malformed report not counted.' }
+    if ([datetimeoffset]$history.Runs[0].Checks.Calendar.CheckedUtc -ne [datetimeoffset]'2026-11-05T06:00:01.2345678Z') {
+        throw 'A retained older report lost its failure timestamp.'
+    }
     if ($history.Runs[-1].Checks.IMAPMail.Status -ne 'Timeout' -or $history.Runs[-1].Checks.MailCleanup.Status -ne 'Passed') { throw 'Check statuses changed.' }
     if ($history.Runs[1].RunState -ne 'TimedOut') { throw 'Interrupted history was not retained.' }
     if (@($history.Runs | Where-Object EndToEndStatus -in @('Operational','Degraded','Failed')).Count -ne 2) {
@@ -51,6 +56,28 @@ try {
     foreach($private in @('PRIVATE_FIXTURE','private@example.com','mailbox-fixture',$current.TestId,'TestId','MailboxId','Detail')) { if($json.Contains($private)) { throw 'Private field escaped into statistics.' } }
     $disabled=Get-StatisticsHistory -Directory $temp -CurrentReport $current -Settings @{StatisticsEnabled=$false} -Now $now
     if ($disabled.Enabled -ne $false -or @($disabled.Runs).Count -ne 0) { throw 'Disabled statistics still contain data.' }
+
+    $timed=New-Fixture '2026-12-04T19:00:00Z'
+    $at=[datetimeoffset]'2026-12-04T19:00:05.7654321Z'
+    $timed.Checks.GraphMail.Status='Failed'; $timed.Checks.GraphMail.CheckedUtc=$at
+    $timed.Checks.IMAPMail.Status='Timeout'; $timed.Checks.IMAPMail.CheckedUtc=$at.UtcDateTime
+    $timed.Checks.Calendar.Status='Mismatch'; $timed.Checks.Calendar.CheckedUtc='2026-12-04T20:00:05.7654321+01:00'
+    $timed.Checks.MailCleanup.Status='Skipped'; $timed.Checks.MailCleanup.CheckedUtc=$at
+    $timed.Checks.SMTP.CheckedUtc=$at
+    $timedStats=ConvertTo-PublicStatRun $timed
+    foreach ($name in @('GraphMail','IMAPMail','Calendar')) {
+        if ($timedStats.Checks[$name].CheckedUtc -cne $at.ToString('o')) { throw "Failure time changed for $name." }
+    }
+    foreach ($name in @('MailCleanup','SMTP')) {
+        if ($timedStats.Checks[$name].Contains('CheckedUtc')) { throw "Unexpected timestamp on $name." }
+    }
+    foreach ($invalid in @($null,'invalid','2026-12-04T19:00:05','2026-14-04T19:00:05Z','2026-12-04T19:00:16Z','2026-12-04T18:59:59Z')) {
+        $timed.Checks.GraphMail.CheckedUtc=$invalid
+        $projected=(ConvertTo-PublicStatRun $timed).Checks.GraphMail
+        if ($projected.Status -ne 'Failed' -or $projected.Contains('CheckedUtc') -or $projected.Contains('Detail')) {
+            throw 'A missing or unusable check timestamp must preserve only the public outcome and duration.'
+        }
+    }
 
     $legacy=New-Fixture '2026-12-03T07:00:00Z'
     $legacy.Version='4.2.2'

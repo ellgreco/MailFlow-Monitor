@@ -1,10 +1,12 @@
-# MailFlow Monitor 4.4.3
+# MailFlow Monitor 4.4.4
 
-MailFlow Monitor checks authenticated SMTP submission and Exchange Online mailbox services. Three optional PowerShell workers independently query tenant-wide pending messages, transport activity and quarantine activity using Microsoft Graph Message Trace. The status page is static HTML with embedded JavaScript. The page includes the sanitized run history. The browser calculates the historical statistics and renders all four charts locally.
+MailFlow Monitor checks authenticated SMTP submission and Exchange Online mailbox services. Three optional PowerShell workers independently query tenant-wide pending messages, transport activity and quarantine activity using Microsoft Graph Message Trace. The status page is static HTML with embedded JavaScript. The page includes the sanitized run history. The browser calculates the historical statistics and renders the charts and paginates the failed-test history locally.
 
-[Open the interactive sample dashboard](example-status.html) · [Test guide](example-status.html#test-help) · [Desktop preview](screenshots/MailFlow-Monitor-v4.4.3-desktop.png) · [Mobile preview](screenshots/MailFlow-Monitor-v4.4.3-mobile.png). All sample measurements are synthetic.
+[Open the interactive sample dashboard](example-status.html) · [Test guide](example-status.html#test-help) · [Desktop preview](screenshots/MailFlow-Monitor-v4.4.4-desktop.png) · [Mobile preview](screenshots/MailFlow-Monitor-v4.4.4-mobile.png). All sample measurements are synthetic.
 
-## 1. Upgrade to 4.4.3
+## 1. Upgrade to 4.4.4
+
+**From 4.4.3.** Keep your deployed `config.ini`, scheduler and private `log/` directory. Install the release scripts and complete `lib/` directory. The next run rebuilds the history and the failed-check log from the retained reports. Update pinned dashboard script or style hashes after deployment if your web server uses them.
 
 **From 4.4.2.** Keep your deployed `config.ini`, scheduler and private `log/` directory. Install the updated scripts and the complete `lib/` directory. On the next run, the publisher uses your monitoring settings in the Help guide and applies the new dashboard spacing. If your web server pins inline script or style hashes, update both for the new page.
 
@@ -14,7 +16,7 @@ MailFlow Monitor checks authenticated SMTP submission and Exchange Online mailbo
 
 **From 4.3.0.** Keep your private `config.ini`, `log/` and scheduler. Install the release scripts and complete `lib/` directory together. The dashboard uses the configured site header as its heading. The independent tenant-wide pending count is available on the first complete scan. The first interval poll covers one configured monitoring interval and establishes the baseline for subsequent rechecks. Older hourly results remain available as historical data. The new transport counts use the existing trace app and permissions. Update any Content Security Policy hash pinned to the embedded dashboard script (section 9).
 
-**From 4.2.4.** Keep your existing private `config.ini`, `log/` and scheduler. Replace the scripts and the complete `lib/` directory. With `[Trace] Enabled=true`, the next run switches the two trace workers from synthetic probes to tenant-wide recipient delivery counts. The existing separately consented trace app supplies the read access. Review who can see the dashboard and its public JSON now that these surfaces include organization-wide volumes. New transport history starts with the first complete interval. New quarantine history starts with the first complete hourly collection. The Transport history selector retains the old probe series for periods that contain it. Update any CSP hash covering the embedded dashboard script (section 9).
+**From 4.2.4.** Keep your existing private `config.ini`, `log/` and scheduler. Replace the scripts and the complete `lib/` directory. With `[Trace] Enabled=true`, the next run switches the two trace workers from synthetic probes to tenant-wide recipient delivery counts. The existing separately consented trace app supplies the read access. Review who can see the dashboard and its public JSON now that these surfaces include organization-wide volumes. New transport history starts with the first complete interval. New quarantine history starts with the first complete hourly collection. The dashboard retains older synthetic probe history under **Legacy synthetic probes** for periods that contain it. Update any CSP hash covering the embedded dashboard script (section 9).
 
 **From 4.2.3 or 4.2.2.** Install the updated scripts and the complete `lib/` directory together. Preserve the deployed `config.ini`, private `log/` directory and cron entries. The next scheduled run publishes the updated dashboard and rebuilds the public history. If you pin the dashboard script with a Content Security Policy hash, update it as described in section 9.
 
@@ -22,7 +24,7 @@ MailFlow Monitor checks authenticated SMTP submission and Exchange Online mailbo
 
 **From 4.2.1.** Install the release scripts and the complete `lib/` directory. Keep your existing `config.ini`, cron entries and `log/` directory. The first coordinated run applies the retention rules in section 9 to existing files. The next daily rotation archives the existing continuous log intact.
 
-**From 4.2.0.** Keep your private `config.ini` and `log/`. Install the release scripts and the complete `lib/` directory together. The next scheduled run rebuilds the live HTML with embedded history from your existing reports. Verify the footer reads **4.4.3** after reloading the page. If your web server uses script hashes, update the allowed dashboard script hash (section 9).
+**From 4.2.0.** Keep your private `config.ini` and `log/`. Install the release scripts and the complete `lib/` directory together. The next scheduled run rebuilds the live HTML with embedded history from your existing reports. Verify the footer reads **4.4.4** after reloading the page. If your web server uses script hashes, update the allowed dashboard script hash (section 9).
 
 **From 4.1.1.** Install the new application files, including the new `lib/sekura.css` stylesheet and the rest of `lib/`. Keep your private `config.ini` and `log/` directory. Your existing monitoring history and branding settings carry over to the next published dashboard.
 
@@ -409,7 +411,7 @@ Create a dedicated account and paths for a **new installation**. Use the existin
 sudo useradd --system --user-group --create-home --home-dir /var/lib/mailflow-monitor --shell /usr/sbin/nologin mailflow
 sudo install -d -o root -g mailflow -m 0750 /opt/mailflow-monitor
 mkdir -p ./mailflow-release
-unzip MailFlow-Monitor-v4.4.3.zip -d ./mailflow-release
+unzip MailFlow-Monitor-v4.4.4.zip -d ./mailflow-release
 sudo cp -a ./mailflow-release/. /opt/mailflow-monitor/
 sudo chown -R root:mailflow /opt/mailflow-monitor
 sudo chmod -R u=rwX,g=rX,o= /opt/mailflow-monitor
@@ -461,14 +463,25 @@ Check the system/cron timezone (`timedatectl`) and use `Europe/Stockholm` if app
 
 The dashboard uses design tokens and component styles from Sekura Design MCP 3.2.2 and follows its dashboard layout guidance. The publisher embeds the styles in the generated HTML, so the browser can display the page without contacting the design service. The default header reads **MailFlow Monitor**. Set your own identity and color overrides under `[Branding]` in `config.ini`. [Sekura Design](https://apps.tsiortos.com/sekuradesign)
 
-The status panel beneath the site header shows end-to-end delivery and overall Exchange mailbox health side by side, followed by the last completed check, the last successful delivery run and the monitoring schedule. The five performance KPIs follow immediately below it. Open **Help** beside the three tabs to see what each of the 21 service checks measures, which checks contribute to the two headline statuses, and how to interpret durations and skipped results. The guide is included in the generated HTML and the offline example. Help shows the effective settings used to publish the page. For example, with the starter configuration, the pending check fails at 30 minutes and the delivery failure check requires at least five failed recipient deliveries and a failure rate of at least 5% in the same interval. A positive quarantine count is a measurement. It does not fail the quarantine check by itself. Changing these settings applies to later runs. Three tabs follow the KPIs. **Monitoring history** opens by default. **Service checks** shows the latest run by group. **Tenant mail flow** shows the tenant transport and quarantine measurements, or an explanation when trace collection is disabled. Select a tab with a click or tap. With keyboard focus on a tab, use Left or Right to change tabs and Home or End to jump to the first or last one. The chosen tab has a linkable URL and stays selected on refresh. The history area displays four graphs in reading order, two per row on desktop and one per row on narrow screens. Select 7, 14 or 30 days to change the graphs’ period. Each period ends on the configured local date when the snapshot was published. Freshness and the monitoring schedule continue to use the browser’s current time.
+The status panel beneath the site header shows end-to-end delivery and overall Exchange mailbox health side by side, followed by the last completed check, the last successful delivery run and the monitoring schedule. The five performance KPIs follow immediately below it. Open **Help** beside the tabs to see what each of the 21 service checks measures, which checks contribute to the two headline statuses, and how to interpret durations and skipped results. The guide is included in the generated HTML and the offline example. Help shows the effective settings used to publish the page. For example, with the starter configuration, the pending check fails at 30 minutes and the delivery failure check requires at least five failed recipient deliveries and a failure rate of at least 5% in the same interval. A positive quarantine count is a measurement. It does not fail the quarantine check by itself. Changing these settings applies to later runs. Four tabs follow the KPIs. **Monitoring history** opens by default. **Service checks** shows the latest run by group. **Tenant mail flow** shows tenant transport and quarantine measurements. **Failed tests** lists individual failed checks from retained runs.
+
+Select a tab with a click or tap. With keyboard focus on a tab, use Left or Right to change tabs and Home or End to jump to the first or last one. The chosen tab has a linkable URL and stays selected on refresh. The per-run transport and hourly quarantine/transport graphs are both visible in Monitoring history. Select 7, 14 or 30 days to change the chart period. Each period ends on the configured local date when the snapshot was published. Freshness and the monitoring schedule continue to use the browser’s current time.
 
 | Graph | Reading the graph |
 |---|---|
 | Service group performance | Percentage of executed checks that passed in each service group during the selected period |
 | Average response time | Daily mean duration in seconds for successful measurements. Use the legend to select categories |
 | Failed tests | Daily percentage of executed checks that failed, timed out or mismatched, with the overall percentage for the selected period |
-| Transport history | Daily peaks grouped by the configured local date. The source selector distinguishes transport polling intervals, tenant hourly collections, and older synthetic probes when available. |
+| Transport per run | Daily peaks from full tenant pending scans and transport intervals between runs |
+| Hourly quarantine and transport | Highest complete hourly recipient delivery counts per local day for quarantine and historical hourly transport |
+
+Each transport graph has its own legend. If the selected period includes measurements from older synthetic probes, expand **Legacy synthetic probes** to see them separately.
+
+### Failed test history
+
+The **Failed tests** tab shows three columns: **Date**, **Time** and **Test**. It lists the newest failures first, 25 checks per page, across the full retained history. The chart period selector applies only to Monitoring history. A row represents one check recorded as `Failed`, `Timeout` or `Mismatch`. A skipped check or an interrupted run without a recorded check failure adds no row.
+
+Date and time use `[Monitoring] TimeZone` from `config.ini`. The publisher uses the recorded check time when available. Older reports without a usable check timestamp display the run completion time.
 
 ### Tenant activity KPIs
 

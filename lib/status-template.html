@@ -21,6 +21,7 @@
       <p><strong>Overall service status</strong> is Operational when all 12 Exchange Online mailbox checks pass. They cover Graph, IMAP, cleanup, calendar and contacts. Tenant transport and quarantine each have their own status. An incomplete trace query can make its group Unknown.</p>
       <p><strong>Timing.</strong> Delivery to mailbox runs from the start of SMTP submission to the receipt timestamp on the Graph-verified message. Visible via Graph and Visible via IMAP run from the same start to the poll that verified it. Calendar and Contacts lifecycle times each sum three successful operations. All durations are in seconds. A dash means no measurement is available. Response-time averages and trends are informational. An increase alone does not change a check’s status.</p>
       <p><strong>Outcomes.</strong> Passed means the check met its condition. Failed means an operation failed or an alert threshold was reached. Timeout means the check reached a deadline. Mismatch means an item was observed but failed verification. Skipped means the check did not run or had no applicable sample. History counts Failed, Timeout and Mismatch in the failed percentage and excludes skipped checks from the denominator.</p>
+      <p>The Failed tests tab lists failed, timed-out and mismatched checks from all retained runs, newest first. Dates and times use the configured time zone. Older records use the run completion time when the check time is unavailable.</p>
       <h3>Configured thresholds and time limits</h3>
       <p>{{GUIDE_CONTEXT}} {{GUIDE_TRACE_STATE}}</p>
       <p><strong>Mail verification.</strong> Graph and IMAP each poll for up to {{GUIDE_POLL}} s at a configured interval of {{GUIDE_INTERVAL}} s. The request timeout setting is {{GUIDE_REQUEST}} s. Graph also bounds each mailbox read by its remaining polling and worker time. Original SMTP Message-ID matching is {{GUIDE_ORIGINAL_ID}}. Both readers must agree on the received Message-ID when they verify the probe.</p>
@@ -122,6 +123,7 @@
         <button type="button" role="tab" id="tab-history" aria-controls="monitoring-history">Monitoring history</button>
         <button type="button" role="tab" id="tab-checks" aria-controls="service-checks">Service checks</button>
         <button type="button" role="tab" id="tab-tenant" aria-controls="tenant-mail-flow">Tenant mail flow</button>
+        <button type="button" role="tab" id="tab-failures" aria-controls="failed-tests">Failed tests</button>
       </div>
       <a class="guide-link" href="#test-help" aria-label="Help with service checks and measurements">Help</a>
     </div>
@@ -139,21 +141,32 @@
           <div id="latency-chart" class="chart"></div>
           <div id="legend" class="legend" role="group" aria-label="Show or hide response time series"></div>
         </section>
-        <section class="sk-card sk-card--flat chart-panel" aria-labelledby="failure-title">
+        <section class="sk-card sk-card--flat chart-panel failure-panel" aria-labelledby="failure-title">
           <div class="section-heading"><h3 class="sk-card__title" id="failure-title">Failed tests</h3><strong class="failure-total" id="failure-total" aria-label="Failure rate for selected period">—</strong></div>
           <p class="subtle">Failure rate across all executed checks, including transport and quarantine.</p>
           <div id="failure-chart" class="chart"></div>
           <p class="chart-hint" id="failure-hint"></p>
         </section>
         <section class="sk-card sk-card--flat chart-panel" id="transport-history" aria-labelledby="transport-history-title">
-          <h3 class="sk-card__title" id="transport-history-title">Transport history</h3>
-          <p class="subtle" id="transport-description">Daily peak counts from message trace.</p>
-          <label class="range-label" id="trace-scope-label" for="trace-scope" hidden>Source <select class="sk-select" id="trace-scope"><option value="intervals">Transport per run</option><option value="tenant">Hourly quarantine and transport</option><option value="probes">Legacy synthetic probes</option></select></label>
+          <h3 class="sk-card__title" id="transport-history-title">Transport per run</h3>
+          <p class="subtle">Daily peaks from the tenant pending scan and transport checks between runs.</p>
           <div id="transport-chart" class="chart"></div>
-          <div id="transport-legend" class="legend" role="group" aria-label="Show or hide transport series"></div>
-          <p class="chart-hint" id="transport-sample"></p>
+          <div id="transport-legend" class="legend" role="group" aria-label="Show or hide per-run transport series"></div>
+        </section>
+        <section class="sk-card sk-card--flat chart-panel" aria-labelledby="hourly-title">
+          <h3 class="sk-card__title" id="hourly-title">Hourly quarantine and transport</h3>
+          <p class="subtle">Highest hourly recipient delivery counts each day. Includes historical hourly transport data when available.</p>
+          <div id="hourly-chart" class="chart"></div>
+          <div id="hourly-legend" class="legend" role="group" aria-label="Show or hide hourly quarantine and transport series"></div>
         </section>
       </div>
+      <details class="history-details" id="probe-history" hidden>
+        <summary>Legacy synthetic probes</summary>
+        <p class="subtle">Daily peaks from historical synthetic probes.</p>
+        <div id="probe-chart" class="chart"></div>
+        <div id="probe-legend" class="legend" role="group" aria-label="Show or hide synthetic probe series"></div>
+        <p class="chart-hint" id="transport-sample"></p>
+      </details>
       <div class="coverage" id="coverage" hidden></div>
       <details class="history-details" id="category-details" hidden><summary>Category statistics and measurement counts</summary><div class="table-wrap"><table aria-label="Category statistics"><thead><tr><th scope="col">Category</th><th scope="col">Avg (s)</th><th scope="col">Failed</th><th scope="col">Executed</th><th scope="col">Skipped</th></tr></thead><tbody id="category-rows"></tbody></table></div><p class="chart-hint">Delivery time uses Graph-verified receipt. Each executed check counts once in the failure rate.</p></details>
     </section>
@@ -183,6 +196,21 @@
           <p class="trace-facts chart-hint"></p>
         </div>
       </div>
+    </section>
+    <section class="failure-log" id="failed-tests" aria-labelledby="failure-log-title">
+      <h2 id="failure-log-title">Failed tests</h2>
+      <p class="subtle" id="failure-log-note" role="status">Enable JavaScript to view failed tests.</p>
+      <div class="table-wrap" id="failure-log-table" hidden>
+        <table aria-label="Failed test history">
+          <thead><tr><th scope="col">Date</th><th scope="col">Time</th><th scope="col">Test</th></tr></thead>
+          <tbody id="failure-log-rows"></tbody>
+        </table>
+      </div>
+      <nav class="failure-log-pages" id="failure-log-pages" aria-label="Failed test history pages" hidden>
+        <button type="button" class="sk-button sk-button--secondary" id="failure-log-previous" aria-controls="failure-log-rows">Previous</button>
+        <span id="failure-log-page" role="status" aria-atomic="true"></span>
+        <button type="button" class="sk-button sk-button--secondary" id="failure-log-next" aria-controls="failure-log-rows">Next</button>
+      </nav>
     </section>
   </main>
   <footer class="site-footer"><div class="shell footer-content"><span>Version {{VERSION}}</span>{{FOOTER_BRAND}}<span class="footer-links"><a href="{{STATUS_JSON_URL}}">status.json</a><a href="{{STATS_JSON_URL}}">stats.json</a></span><span>{{FOOTER_TEXT}}</span></div></footer>

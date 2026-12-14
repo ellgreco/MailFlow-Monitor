@@ -179,6 +179,8 @@ function Get-ReportHealth($Report) {
 }
 function ConvertTo-PublicStatRun($Report) {
     # No identity, subject, item ID, detail, error or raw diagnostic is copied.
+    $startedUtc=ConvertTo-UtcTimestamp $Report.StartedUtc
+    $finishedUtc=ConvertTo-UtcTimestamp $Report.FinishedUtc
     $outChecks=[ordered]@{}
     foreach ($name in (Get-StatisticsCheckNames)) {
         $check = if ($Report.Checks -is [System.Collections.IDictionary]) { $Report.Checks[$name] } else { $Report.Checks.$name }
@@ -188,11 +190,25 @@ function ConvertTo-PublicStatRun($Report) {
         if ($status -notin @('Passed','Failed','Timeout','Mismatch','Skipped','Pending')) { continue }
         if ($status -eq 'Pending') { $status='Skipped' }
         $outChecks[$name]=[ordered]@{ Status=$status; DurationSeconds=(ConvertTo-StatNumber $check.DurationSeconds) }
+        if ($status -in @('Failed','Timeout','Mismatch') -and $check.CheckedUtc) {
+            # Omit unusable timestamps so older records can use the run finish time.
+            $stamp=$check.CheckedUtc
+            $instant=[datetimeoffset]::MinValue
+            if ($stamp -is [datetimeoffset] -or $stamp -is [datetime]) {
+                $instant=[datetimeoffset]$stamp
+            } elseif ($stamp -isnot [string] -or $stamp -notmatch '^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,7})?(?:Z|[+-]\d{2}:\d{2})$' -or
+                -not [datetimeoffset]::TryParse($stamp,[Globalization.CultureInfo]::InvariantCulture,[Globalization.DateTimeStyles]::None,[ref]$instant)) {
+                continue
+            }
+            if ($instant -ge [datetimeoffset]$startedUtc -and $instant -le [datetimeoffset]$finishedUtc) {
+                $outChecks[$name].CheckedUtc=$instant.ToUniversalTime().ToString('o')
+            }
+        }
     }
     $state=if ($Report.RunState -in @('Completed','TimedOut','Aborted')) { [string]$Report.RunState } else { 'Completed' }
     $health = Get-ReportHealth $Report
     return [ordered]@{
-        StartedUtc=(ConvertTo-UtcTimestamp $Report.StartedUtc); FinishedUtc=(ConvertTo-UtcTimestamp $Report.FinishedUtc)
+        StartedUtc=$startedUtc; FinishedUtc=$finishedUtc
         Status=$health.Status; EndToEndStatus=$health.EndToEndStatus; ServiceStatus=$health.ServiceStatus
         RunState=$state; Checks=$outChecks
         DeliverySeconds=(ConvertTo-StatNumber $Report.DeliverySeconds)
@@ -245,7 +261,7 @@ function Get-StatisticsHistory {
             # those compatible v3.8+ reports. Current reports additionally check IDs.
             if ($report.TenantId -and $CurrentReport.TenantId -and $report.TenantId -ne $CurrentReport.TenantId) { continue }
             if ($report.ClientId -and $CurrentReport.ClientId -and $report.ClientId -ne $CurrentReport.ClientId) { continue }
-            if ($source.File -and ([version]$report.Version -lt [version]'3.8' -or [version]$report.Version -gt [version]'4.4.2')) { continue }
+            if ($source.File -and ([version]$report.Version -lt [version]'3.8' -or [version]$report.Version -gt [version]'4.4.4')) { continue }
             $start=[datetimeoffset]::Parse((ConvertTo-UtcTimestamp $report.StartedUtc))
             $finish=[datetimeoffset]::Parse((ConvertTo-UtcTimestamp $report.FinishedUtc))
             if ($start -lt $cutoff -or $start -gt $Now.AddMinutes(1)) { continue }
