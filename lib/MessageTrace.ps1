@@ -5,24 +5,29 @@ class TracePageLimitException : System.Exception {
 function Get-TraceCheckNames {
     'TraceQuery'; 'TransportPending'; 'TransportDelivery'; 'TransportCoverage'; 'TransportDetails'; 'QuarantineQuery'; 'QuarantineDisposition'; 'TenantQueueQuery'
 }
-function Invoke-TraceGet([string]$Uri,[string]$Token,[string]$Service) {
+function Get-VerifiedTraceUri([string]$Uri) {
     # Next links are service-supplied. Never send a bearer token elsewhere.
     $u=[uri]$Uri
     if ($u.Scheme -cne 'https' -or $u.Host -cne 'graph.microsoft.com' -or -not $u.IsDefaultPort -or $u.UserInfo -or $u.Fragment -or $u.AbsolutePath -notmatch '^/v1\.0/admin/exchange/tracing/messageTraces(?:/[^/]+/getDetailsByRecipient\([^/]*\))?$') { throw 'Unexpected trace URL.' }
-    $r=Invoke-WebRequest -Method GET -Uri $u -Headers @{Authorization="Bearer $Token"} -SkipHttpErrorCheck -TimeoutSec $RequestTimeoutSeconds -MaximumRedirection 0
-    if ([int]$r.StatusCode -ne 200) {
-        $code=$null; $requestId=$null; $retry=$null
-        try { $c=($r.Content | ConvertFrom-Json).error.code; if ($c -match '^[A-Za-z0-9_.-]{1,100}$') { $code=$c } } catch {}
-        $g=[guid]::Empty; if ([guid]::TryParse([string](@($r.Headers['request-id'])[0]),[ref]$g)) { $requestId=$g.ToString('D') }
-        $n=0; if ([int]::TryParse([string](@($r.Headers['Retry-After'])[0]),[ref]$n)) { $retry=[math]::Max(0,$n) }
-        Write-Diagnostic $Service TraceRequest HttpError @{HttpStatus=[int]$r.StatusCode;GraphErrorCode=$code;RequestId=$requestId;RetryAfterSeconds=$retry}
-        if ([int]$r.StatusCode -eq 429) {
-            # A bounded, private per-worker backoff survives later cron runs.
-            $until=[datetimeoffset]::UtcNow.AddSeconds([math]::Max(300,[math]::Min(86400,[int]$retry)))
-            Write-Atomic (Join-Path $LogDirectory ('.trace-backoff-'+$Service+'.json')) (@{UntilUtc=$until.ToString('o');ClientId=$TraceSettings.ClientId;TenantId=$TenantId.ToString('D')} | ConvertTo-Json -Compress)
-        }
-        throw 'Trace API returned an unsuccessful status.'
+    return $u
+}
+function Stop-TraceHttpError([string]$Service,[int]$Status,[string]$Content,$Headers) {
+    $code=$null; $requestId=$null; $retry=$null
+    try { $c=($Content | ConvertFrom-Json).error.code; if ($c -match '^[A-Za-z0-9_.-]{1,100}$') { $code=$c } } catch {}
+    $g=[guid]::Empty; if ([guid]::TryParse([string](@($Headers['request-id'])[0]),[ref]$g)) { $requestId=$g.ToString('D') }
+    $n=0; if ([int]::TryParse([string](@($Headers['Retry-After'])[0]),[ref]$n)) { $retry=[math]::Max(0,$n) }
+    Write-Diagnostic $Service TraceRequest HttpError @{HttpStatus=$Status;GraphErrorCode=$code;RequestId=$requestId;RetryAfterSeconds=$retry}
+    if ($Status -eq 429) {
+        # A bounded, private per-worker backoff survives later cron runs.
+        $until=[datetimeoffset]::UtcNow.AddSeconds([math]::Max(300,[math]::Min(86400,[int]$retry)))
+        Write-Atomic (Join-Path $LogDirectory ('.trace-backoff-'+$Service+'.json')) (@{UntilUtc=$until.ToString('o');ClientId=$TraceSettings.ClientId;TenantId=$TenantId.ToString('D')} | ConvertTo-Json -Compress)
     }
+    throw 'Trace API returned an unsuccessful status.'
+}
+function Invoke-TraceGet([string]$Uri,[string]$Token,[string]$Service) {
+    $u = Get-VerifiedTraceUri $Uri
+    $r=Invoke-WebRequest -Method GET -Uri $u -Headers @{Authorization="Bearer $Token"} -SkipHttpErrorCheck -TimeoutSec $RequestTimeoutSeconds -MaximumRedirection 0
+    if ([int]$r.StatusCode -ne 200) { Stop-TraceHttpError $Service $r.StatusCode $r.Content $r.Headers }
     return ($r.Content | ConvertFrom-Json -Depth 30)
 }
 function Get-TenantTraceWindow([datetimeoffset]$RunStarted,[int]$GraceMinutes) {
@@ -132,14 +137,49 @@ function Get-TransportTraceWindow([datetimeoffset]$RunStarted,[int]$IntervalMinu
     return $window
 }
 
-function Get-TenantTraceRows($Window,[string]$Token,[string]$Service,[switch]$OnlyPending,[hashtable]$PageBudget) {
+function Get-TraceWindowUri($Window,[bool]$OnlyPending) {
     # Graph supports ge/le. Exclude exactly End locally to avoid double-counting
     # boundary deliveries in adjacent half-open intervals.
     $start = $Window.Start.ToString('yyyy-MM-ddTHH:mm:ssZ')
     $end = $Window.End.ToString('yyyy-MM-ddTHH:mm:ssZ')
     $filter = "receivedDateTime ge $start and receivedDateTime le $end"
     if ($OnlyPending) { $filter += " and status eq 'pending'" }
-    $uri = 'https://graph.microsoft.com/v1.0/admin/exchange/tracing/messageTraces?$top=5000&$filter=' + [uri]::EscapeDataString($filter)
+    return 'https://graph.microsoft.com/v1.0/admin/exchange/tracing/messageTraces?$top=5000&$filter=' + [uri]::EscapeDataString($filter)
+}
+function Add-TracePageRows([hashtable]$Rows,$Window,$Response,[bool]$OnlyPending,[datetimeoffset]$DeadlineUtc=[datetimeoffset]::MaxValue,[Collections.Generic.HashSet[string]]$MessageIds) {
+    if ($response.value -isnot [array]) { throw 'Trace response missing an array of rows.' }
+    foreach ($row in $response.value) {
+        if ([datetimeoffset]::UtcNow -ge $DeadlineUtc) { throw [TimeoutException]::new('Trace row processing exceeded its deadline.') }
+        $received = [datetimeoffset]::Parse((ConvertTo-UtcTimestamp $row.receivedDateTime))
+        if ($received -eq $Window.End) { continue }
+        $traceId = [string]$row.id
+        $recipient = [string]$row.recipientAddress
+        $status = [string]$row.status
+        if ($received -lt $Window.Start -or $received -gt $Window.End -or
+            [string]::IsNullOrWhiteSpace($traceId) -or $traceId -match '[\p{C}/\\]' -or $traceId -in @('.','..') -or
+            [string]::IsNullOrWhiteSpace($recipient) -or $recipient -match '\p{C}' -or
+            [string]::IsNullOrWhiteSpace($status) -or ($OnlyPending -and $status -ne 'pending')) { throw 'Incomplete or out-of-window trace row.' }
+        # Trace IDs can span several recipients. Keep the minimal row only in
+        # worker memory. Duplicate rows must agree for the snapshot to count.
+        $key = $traceId + [char]0 + $recipient
+        if ($null -ne $MessageIds) {
+            # A queue-wide scan only needs identifiers and a timestamp for
+            # consistency checks. Keep a compact index across pages and windows.
+            if ($rows.ContainsKey($key) -and $rows[$key] -ne $received.UtcTicks) { throw 'Conflicting trace rows across pages.' }
+            $rows[$key] = $received.UtcTicks
+            $null = $MessageIds.Add($traceId)
+            continue
+        }
+        if ($rows.ContainsKey($key)) {
+            $prior = $rows[$key]
+            if ($prior.Status -ne $status -or $prior.ReceivedUtc -ne $received) { throw 'Conflicting trace rows across pages.' }
+            continue
+        }
+        $rows[$key] = [pscustomobject]@{TraceId=$traceId; Recipient=$recipient; Status=$status; ReceivedUtc=$received}
+    }
+}
+function Get-TenantTraceRows($Window,[string]$Token,[string]$Service,[switch]$OnlyPending,[hashtable]$PageBudget) {
+    $uri = Get-TraceWindowUri $Window $OnlyPending
     $rows = @{}
     $seenPages = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
     while ($uri) {
@@ -151,27 +191,7 @@ function Get-TenantTraceRows($Window,[string]$Token,[string]$Service,[switch]$On
         $null = $seenPages.Add($uri)
         if ($PageBudget) { $PageBudget.Remaining-- }
         $response = Invoke-TraceGet $uri $Token $Service
-        if ($response.value -isnot [array]) { throw 'Trace response missing an array of rows.' }
-        foreach ($row in $response.value) {
-            $received = [datetimeoffset]::Parse((ConvertTo-UtcTimestamp $row.receivedDateTime))
-            if ($received -eq $Window.End) { continue }
-            $traceId = [string]$row.id
-            $recipient = [string]$row.recipientAddress
-            $status = [string]$row.status
-            if ($received -lt $Window.Start -or $received -gt $Window.End -or
-                [string]::IsNullOrWhiteSpace($traceId) -or $traceId -match '[\p{C}/\\]' -or $traceId -in @('.','..') -or
-                [string]::IsNullOrWhiteSpace($recipient) -or $recipient -match '\p{C}' -or
-                [string]::IsNullOrWhiteSpace($status) -or ($OnlyPending -and $status -ne 'pending')) { throw 'Incomplete or out-of-window trace row.' }
-            # Trace IDs can span several recipients. Keep the minimal row only in
-            # worker memory. Duplicate rows must agree for the snapshot to count.
-            $key = $traceId + [char]0 + $recipient
-            if ($rows.ContainsKey($key)) {
-                $prior = $rows[$key]
-                if ($prior.Status -ne $status -or $prior.ReceivedUtc -ne $received) { throw 'Conflicting trace rows across pages.' }
-                continue
-            }
-            $rows[$key] = [pscustomobject]@{TraceId=$traceId; Recipient=$recipient; Status=$status; ReceivedUtc=$received}
-        }
+        Add-TracePageRows $rows $Window $response $OnlyPending
         $uri = [string]$response.'@odata.nextLink'
     }
     return $rows
@@ -321,40 +341,156 @@ function Test-TraceBackoff([string]$Kind) {
         [datetimeoffset]::Parse((ConvertTo-UtcTimestamp $state.UntilUtc)) -gt [datetimeoffset]::UtcNow
 }
 
+function Test-TraceTimeoutException([Exception]$Exception) {
+    while ($Exception) {
+        if ($Exception -is [TimeoutException] -or $Exception -is [OperationCanceledException]) { return $true }
+        $Exception = $Exception.InnerException
+    }
+    return $false
+}
+function New-TenantQueueClient([string]$Token) {
+    $handler = [Net.Http.HttpClientHandler]::new()
+    $handler.AllowAutoRedirect = $false
+    $client = [Net.Http.HttpClient]::new($handler)
+    $client.Timeout = [timespan]::FromSeconds($RequestTimeoutSeconds)
+    $client.DefaultRequestHeaders.Authorization = [Net.Http.Headers.AuthenticationHeaderValue]::new('Bearer',$Token)
+    return $client
+}
+function Get-TenantQueueCounts([datetimeoffset]$Start,[datetimeoffset]$End,[string]$Token,[datetimeoffset]$DeadlineUtc) {
+    $waiting = [Collections.Generic.Queue[object]]::new()
+    for ($lower=$Start; $lower -lt $End; $lower=$upper) {
+        $upper = $lower.AddDays(10)
+        if ($upper -gt $End) { $upper=$End }
+        $range = @{Index=$waiting.Count+1; Start=$lower; End=$upper; Seen=[Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)}
+        $range.Uri = Get-TraceWindowUri $range $true
+        $waiting.Enqueue($range)
+    }
+    $windowCount = $waiting.Count
+    $maxRequests = $windowCount + $TraceSettings.MaxPages - 1
+    $sent = 0
+    $finished = 0
+    $recipients = @{}
+    $messages = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    $requestRange = $null
+    $active = [Collections.Generic.List[object]]::new()
+    $client = New-TenantQueueClient $Token
+    $cancel = [Threading.CancellationTokenSource]::new()
+    try {
+        while ($waiting.Count -or $active.Count) {
+            while ($active.Count -lt 3 -and $waiting.Count) {
+                if ([datetimeoffset]::UtcNow -ge $DeadlineUtc) { throw [TimeoutException]::new('Queue scan deadline reached.') }
+                $range = $waiting.Dequeue()
+                if ($range.Seen.Count -ge $TraceSettings.MaxPages -or $sent -ge $maxRequests) {
+                    Write-Diagnostic TenantQueue TraceList PageLimit @{Window=$range.Index; Requests=$sent; MaxRequests=$maxRequests}
+                    throw [TracePageLimitException]::new()
+                }
+                $uri = Get-VerifiedTraceUri $range.Uri
+                if ($uri.AbsolutePath -cne '/v1.0/admin/exchange/tracing/messageTraces' -or -not $range.Seen.Add($range.Uri)) {
+                    throw 'Invalid queue pagination URL.'
+                }
+                $sent++
+                Write-Diagnostic TenantQueue TraceList PageStarted @{Window=$range.Index; Windows=$windowCount; Page=$range.Seen.Count} INFO
+                $range.SentUtc = [datetimeoffset]::UtcNow
+                $requestRange = $range
+                $range.Task = $client.GetAsync($uri,$cancel.Token)
+                $requestRange = $null
+                $active.Add($range)
+            }
+            $remaining = [int][math]::Floor(($DeadlineUtc - [datetimeoffset]::UtcNow).TotalMilliseconds)
+            if ($remaining -le 0) { throw [TimeoutException]::new('Queue scan deadline reached.') }
+            $index = [Threading.Tasks.Task]::WaitAny([Threading.Tasks.Task[]]$active.Task,$remaining)
+            if ($index -lt 0) { throw [TimeoutException]::new('Queue scan deadline reached.') }
+            $range = $active[$index]
+            $active.RemoveAt($index)
+            $requestRange = $range
+            $response = $range.Task.GetAwaiter().GetResult()
+            try {
+                # GetAsync buffers the complete body under the request timeout.
+                $content = $response.Content.ReadAsStringAsync().GetAwaiter().GetResult()
+                if ([int]$response.StatusCode -ne 200) {
+                    $headers = @{}
+                    foreach ($header in $response.Headers) { $headers[$header.Key] = $header.Value }
+                    Stop-TraceHttpError TenantQueue $response.StatusCode $content $headers
+                }
+                $page = ConvertFrom-Json -InputObject $content -Depth 30 -ErrorAction Stop
+            } finally { $response.Dispose() }
+            $requestRange = $null
+            Add-TracePageRows $recipients $range $page $true $DeadlineUtc $messages
+            $range.Uri = [string]$page.'@odata.nextLink'
+            if ($range.Uri) { $waiting.Enqueue($range) } else { $finished++ }
+            Write-Diagnostic TenantQueue TraceList PageCompleted @{
+                Window=$range.Index; Page=$range.Seen.Count; CompletedWindows=$finished; Windows=$windowCount
+                ElapsedMs=[int]([datetimeoffset]::UtcNow-$range.SentUtc).TotalMilliseconds; HasNextPage=[bool]$range.Uri
+            } INFO
+        }
+        if ([datetimeoffset]::UtcNow -ge $DeadlineUtc) { throw [TimeoutException]::new('Queue scan deadline reached.') }
+        return @{PendingMessages=$messages.Count; PendingRecipients=$recipients.Count}
+    } catch {
+        $now = [datetimeoffset]::UtcNow
+        if (Test-TraceTimeoutException $_.Exception) {
+            if ($requestRange) {
+                Write-Diagnostic TenantQueue TraceList RequestTimeout @{
+                    Window=$requestRange.Index; Page=$requestRange.Seen.Count
+                    RequestLimitSeconds=$RequestTimeoutSeconds; ElapsedMs=[int]($now-$requestRange.SentUtc).TotalMilliseconds
+                }
+            } else {
+                $outstanding = @(foreach ($item in $active) {
+                    @{Window=$item.Index; Page=$item.Seen.Count; ElapsedMs=[int]($now-$item.SentUtc).TotalMilliseconds}
+                })
+                Write-Diagnostic TenantQueue TraceList ScanDeadline @{DeadlineUtc=$DeadlineUtc.ToString('o'); OutstandingPages=$outstanding}
+            }
+        }
+        Write-Diagnostic TenantQueue TraceList ScanIncomplete @{CompletedWindows=$finished; Windows=$windowCount; Requests=$sent}
+        throw
+    } finally {
+        $cancel.Cancel()
+        $client.Dispose()
+        $cancel.Dispose()
+    }
+}
+
 function Invoke-TenantQueueWorker([datetimeoffset]$RunStarted) {
     $sw = [Diagnostics.Stopwatch]::StartNew()
     $result.TenantQueue = $null
+    $stage = 'OAuthToken'
     try {
         if (Test-TraceBackoff TenantQueue) {
             Set-Check TenantQueueQuery Failed 'Tenant pending scan deferred by previous throttling response.'
             return
         }
-        $token = Get-AppToken ([guid]$TraceSettings.ClientId) 'https://graph.microsoft.com' $TraceSettings.Secret $TraceSettings.Thumbprint
+        # Account for process startup and reserve time for the worker checkpoint.
+        $hardDeadline = Get-Variable WorkerDeadlineUtc -ValueOnly -ErrorAction SilentlyContinue
+        if (-not $hardDeadline) { $hardDeadline = [datetimeoffset]::UtcNow.AddSeconds($WorkerLimits.TenantQueue) }
+        $deadline = ([datetimeoffset]$hardDeadline).AddSeconds(-5)
+        $remaining = [int][math]::Floor(($deadline - [datetimeoffset]::UtcNow).TotalSeconds)
+        if ($remaining -lt 1) {
+            Write-Diagnostic TenantQueue OAuthToken WorkerBudgetExpired @{DeadlineUtc=$deadline.ToString('o')}
+            throw [TimeoutException]::new('Queue worker budget exhausted before token acquisition.')
+        }
+        $tokenTimeout = [math]::Min($RequestTimeoutSeconds,$remaining)
+        Write-Diagnostic TenantQueue OAuthToken Starting @{RemainingSeconds=$remaining; RequestLimitSeconds=$tokenTimeout} INFO
+        $token = Get-AppToken ([guid]$TraceSettings.ClientId) 'https://graph.microsoft.com' $TraceSettings.Secret $TraceSettings.Thumbprint -HttpTimeoutSeconds $tokenTimeout
+        $stage = 'TraceQuery'
         $end = [datetimeoffset]::FromUnixTimeSeconds($RunStarted.ToUnixTimeSeconds())
         $start = [datetimeoffset]($end.UtcDateTime.Date.AddDays(-89))
-        $budget = @{Remaining=9 + $TraceSettings.MaxPages - 1}
-        $messages = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
-        $recipients = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
-        # The current UTC date plus the previous 89 dates fit in nine API ranges.
-        # Hold identifiers in worker memory only; publish counts after every page succeeds.
-        for ($lower=$start; $lower -lt $end; $lower=$upper) {
-            $upper=$lower.AddDays(10)
-            if ($upper -gt $end) { $upper=$end }
-            $rows = Get-TenantTraceRows @{Start=$lower; End=$upper} $token TenantQueue -OnlyPending -PageBudget $budget
-            foreach ($item in $rows.GetEnumerator()) {
-                $null = $recipients.Add($item.Key)
-                $null = $messages.Add($item.Value.TraceId)
-            }
-        }
+        $counts = Get-TenantQueueCounts $start $end $token $deadline
         $result.TenantQueue = [ordered]@{
             Complete=$true; WindowStartUtc=$start.ToString('o'); WindowEndUtc=$end.ToString('o')
-            CollectedUtc=[datetimeoffset]::UtcNow.ToString('o'); PendingMessages=$messages.Count; PendingRecipients=$recipients.Count
+            CollectedUtc=[datetimeoffset]::UtcNow.ToString('o'); PendingMessages=$counts.PendingMessages; PendingRecipients=$counts.PendingRecipients
         }
         Set-Check TenantQueueQuery Passed 'Tenant pending trace scan completed across the retained receipt dates.' (Get-Elapsed $sw)
     } catch {
         $result.TenantQueue = $null
-        Write-FailureDiagnostic TenantQueue TraceQuery $_
-        Set-Check TenantQueueQuery Failed 'Tenant pending trace scan incomplete; queue count unavailable.' (Get-Elapsed $sw)
+        $timedOut = Test-TraceTimeoutException $_.Exception
+        if ($timedOut -and $stage -eq 'OAuthToken' -and $tokenTimeout) {
+            Write-Diagnostic TenantQueue OAuthToken TokenTimeout @{RequestLimitSeconds=$tokenTimeout; DeadlineUtc=$deadline.ToString('o')}
+        }
+        Write-FailureDiagnostic TenantQueue $stage $_
+        if ($timedOut) {
+            Set-Check TenantQueueQuery Timeout 'Tenant pending trace scan timed out; queue count unavailable.' (Get-Elapsed $sw)
+        } else {
+            Set-Check TenantQueueQuery Failed 'Tenant pending trace scan incomplete; queue count unavailable.' (Get-Elapsed $sw)
+        }
     }
 }
 

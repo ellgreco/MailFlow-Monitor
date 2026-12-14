@@ -3,7 +3,7 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const {tenantQueueReading,tenantQueueHistory,tenantQueueTrend,traceInterval,transportIntervals,intervalDailyPeaks,intervalMetric,intervalMetrics,tenantHour,tenantHours,tenantDailyPeaks,hourlyMetric,tenantMetrics,timestampMillis,localClock,formatTraceRange,shiftDay,scheduleState,historyFor,summarize,categories,keys,coreKeys,observationMax,traceSampleAverage}=require('../lib/status-script.js');
+const {enableDashboardTabs,tenantQueueReading,tenantQueueHistory,tenantQueueTrend,traceInterval,transportIntervals,intervalDailyPeaks,intervalMetric,intervalMetrics,tenantHour,tenantHours,tenantDailyPeaks,hourlyMetric,tenantMetrics,timestampMillis,localClock,formatTraceRange,shiftDay,scheduleState,historyFor,summarize,categories,keys,coreKeys,observationMax,traceSampleAverage}=require('../lib/status-script.js');
 const settings={StartTime:'07:00',EndTime:'20:00',IntervalMinutes:10,MaxRunSeconds:540};
 const at=s=>new Date(s);
 const state=(now,start,finish)=>scheduleState(at(now),start,finish,settings,900);
@@ -271,6 +271,70 @@ assert.equal(earlierOnly.runs, 0);
 assert.equal(earlierOnly.validRuns, 1);
 assert.equal(earlierOnly.invalidRuns, 0);
 
+const tabNames = ['Monitoring history', 'Service checks', 'Tenant mail flow'];
+const panelIds = ['monitoring-history', 'service-checks', 'tenant-mail-flow'];
+
+function tabFixture(hash = '') {
+  // Use real EventTargets to exercise the production handlers without a browser dependency.
+  const elements = new Map();
+  let focused;
+  function element(id) {
+    const attributes = new Map();
+    const target = Object.assign(new EventTarget(), {
+      id,
+      setAttribute: (name, value) => attributes.set(name, value),
+      getAttribute: name => attributes.get(name),
+      contains: descendant => descendant === target,
+      focus: () => { focused = id; }
+    });
+    elements.set(id, target);
+    return target;
+  }
+  const panels = panelIds.map(element);
+  const tabs = panels.map(panel => {
+    const tab = element('tab-' + panel.id);
+    tab.setAttribute('aria-controls', panel.id);
+    return tab;
+  });
+  const tablist = {hidden:true, querySelectorAll: () => tabs};
+  const win = Object.assign(new EventTarget(), {location:{hash}});
+  win.history = {replaceState: (_state, _title, url) => { win.location.hash = url; }};
+  enableDashboardTabs(tablist, {getElementById: id => elements.get(id)}, win, () => {});
+  function key(index, name) {
+    const event = Object.assign(new Event('keydown', {cancelable:true}), {key:name});
+    tabs[index].dispatchEvent(event);
+    return event.defaultPrevented;
+  }
+  function check(index) {
+    assert.equal(tablist.hidden, false);
+    panels.forEach((panel, i) => {
+      assert.equal(panel.getAttribute('role'), 'tabpanel');
+      assert.equal(panel.getAttribute('aria-labelledby'), tabs[i].id);
+      assert.equal(panel.hidden, i !== index);
+      assert.equal(tabs[i].getAttribute('aria-selected'), String(i === index));
+      assert.equal(tabs[i].tabIndex, i === index ? 0 : -1);
+    });
+  }
+  return {tabs, win, key, check, focused: () => focused};
+}
+
+const fixture = tabFixture();
+fixture.check(0);
+fixture.tabs[1].dispatchEvent(new Event('click'));
+fixture.check(1);
+assert.equal(fixture.win.location.hash, '#service-checks');
+tabFixture(fixture.win.location.hash).check(1); // Reload from the selected tab URL.
+for (const [index, key, expected] of [[1,'End',2],[2,'ArrowRight',0],[0,'ArrowLeft',2],[2,'Home',0]]) {
+  assert.ok(fixture.key(index, key));
+  fixture.check(expected);
+  assert.equal(fixture.focused(), fixture.tabs[expected].id);
+}
+assert.equal(fixture.key(0, 'Tab'), false);
+fixture.win.location.hash = '#tenant-mail-flow';
+fixture.win.dispatchEvent(new Event('hashchange'));
+fixture.check(2);
+tabFixture('#unknown').check(0);
+
 const chartHeadings = ['Service group performance','Average response time','Failed tests','Transport history'];
 for (const file of ['lib/status-template.html','example-status.html']) {
   const html = fs.readFileSync(path.join(__dirname, '..', file), 'utf8');
@@ -298,15 +362,17 @@ for (const file of ['lib/status-template.html','example-status.html']) {
   assert.deepEqual(indicators, ['End-to-end status', 'Overall service status'], `${file}: two distinct statuses must lead the summary`);
   assert.deepEqual(Array.from(sections[1].matchAll(/data-metric="([^"]+)"/g), m => m[1]),
     ['delivery','graph','imap','calendar','contacts'], `${file}: show all five KPIs immediately below status`);
-  const transportPanel = main.match(/<section\b[^>]*\bid="transport-panel"[^>]*>[\s\S]*?<\/section>/i);
-  assert.ok(transportPanel, `${file}: missing latest transport observations`);
-  assert.match(main.slice(0,transportPanel.index), /<section\b[^>]*aria-labelledby="trends-title"[\s\S]*<\/section>\s*$/i,
-    `${file}: monitoring history must precede Tenant mail flow`);
-  const followingMarkup = main.slice(transportPanel.index + transportPanel[0].length);
-  assert.match(followingMarkup, /^\s*<section\b[^>]*aria-labelledby="checks-title"/i,
-    `${file}: service checks must immediately follow Tenant mail flow`);
+  const tablist = main.match(/<div\b[^>]*role="tablist"[^>]*>([\s\S]*?)<\/div>/);
+  assert.ok(tablist && /\bhidden\b/.test(tablist[0].split('>')[0]), file + ': controls are hidden until enhanced');
+  const tabs = Array.from(tablist[1].matchAll(/<button\b[^>]*role="tab"[^>]*aria-controls="([^"]+)"[^>]*>([^<]+)<\/button>/g));
+  assert.deepEqual(tabs.map(match => match[2]), tabNames, file + ': tab order and labels');
+  assert.deepEqual(tabs.map(match => match[1]), panelIds, file + ': stable panel fragments');
+  assert.ok(tablist.index > main.indexOf(sections[1]) + sections[1].length, file + ': status and KPIs outside tabs');
+  const panels = Array.from(main.matchAll(/<section\b[^>]*id="([^"]+)"[^>]*>/g)).filter(match => panelIds.includes(match[1]));
+  assert.deepEqual(panels.map(match => match[1]), panelIds, file + ': no-script section order');
+  assert.ok(panels.every(match => match.index > tablist.index && !/\bhidden\b/.test(match[0])), file + ': static sections accessible without JS');
   const cards = Array.from(main.matchAll(/<(?:article|div|section)\b[^>]*class="[^"]*\bchart-panel\b[^"]*"[^>]*>[\s\S]*?<h3[^>]*>([^<]+)<\/h3>/gi), m => m[1]);
   assert.deepEqual(cards, chartHeadings, `${file}: graph order must hold in the document and on mobile`);
   assert.doesNotMatch(main, /Daily data table|id="daily-(?:details|header|rows)"/i);
 }
-console.log('Dashboard arithmetic, dates, service groups, trace gaps, KPI order and graph layout checks passed.');
+console.log('Dashboard arithmetic, dates, service groups, trace gaps, tab navigation, KPI order and graph layout checks passed.');

@@ -11,7 +11,10 @@ if ($offsetWindow.Start.Offset -ne [timespan]::Zero -or $offsetWindow.Start -ne 
 $TraceSettings=@{ClientId=[guid]::NewGuid(); MaxPages=2; MaxDetails=2; StuckAfterMinutes=30; LateAfterMinutes=5; VisibilityGraceMinutes=30; FailureWarningMinCount=5; FailureRateWarningPercent=5}
 $DashboardSettings=@{IntervalMinutes=10}
 $TenantId=[guid]::NewGuid()
-function Write-Diagnostic($Service,$Stage,$Code,$Data,$Level) {}
+$script:queueEvents=[Collections.Generic.List[object]]::new()
+function Write-Diagnostic($Service,$Stage,$Code,$Data,$Level) {
+    if ($Service -eq 'TenantQueue') { $script:queueEvents.Add(@{Code=$Code; Details=$Data}) }
+}
 function New-FixtureRow($Id,$Recipient,$Status,$Time) {
     @{id=$Id;recipientAddress=$Recipient;status=$Status;receivedDateTime=$Time;subject='non-monitor email'}
 }
@@ -106,7 +109,12 @@ if (-not $failed -or $null -ne $partial) { throw 'Exported partial detail sample
 $script:actualChecks=@{}
 function Set-Check($Name,$State,$Detail,$Seconds) { $script:actualChecks[$Name]=$State }
 function Write-FailureDiagnostic($Kind,$Stage,$Record) {}
-function Get-AppToken { return 'fixture' }
+function Get-AppToken {
+    if ($script:responseMode -eq 'QueueTokenTimeout') {
+        throw [TimeoutException]::new('fixture token deadline')
+    }
+    return 'fixture'
+}
 function Get-Elapsed { return 0.1 }
 $LogDirectory=Join-Path ([IO.Path]::GetTempPath()) ('tenant-trace-'+[guid]::NewGuid().ToString('n'))
 $null=New-Item -ItemType Directory -Path $LogDirectory
@@ -231,6 +239,57 @@ $queueOld=New-FixtureRow $multi 'never-observed@example.org' pending '2026-09-08
 $queueBoundary=New-FixtureRow $multi 'boundary@example.org' pending '2026-09-18T00:00:00Z'
 $queueNew=New-FixtureRow ([guid]::NewGuid().ToString()) 'newer@example.org' pending '2026-12-06T10:19:59Z'
 $queueAtEnd=New-FixtureRow ([guid]::NewGuid().ToString()) 'after@example.org' pending '2026-12-06T10:20:00Z'
+$RequestTimeoutSeconds=20
+$WorkerLimits=@{TenantQueue=120}
+# Stub the HTTP sender only. The collector still verifies links, waits on real
+# .NET tasks, reads real HTTP responses, validates rows and handles deadlines.
+function New-TenantQueueClient {
+    $client=[pscustomobject]@{}
+    $client | Add-Member ScriptMethod GetAsync {
+        param([uri]$Uri,[Threading.CancellationToken]$Cancellation)
+        $script:lastQueueCancellation=$Cancellation
+        $response=[Net.Http.HttpResponseMessage]::new()
+        switch ($script:responseMode) {
+            'QueueHang' {
+                $script:requests.Add($Uri.AbsoluteUri)
+                return [Threading.Tasks.TaskCompletionSource[Net.Http.HttpResponseMessage]]::new().Task
+            }
+            'QueueRequestTimeout' {
+                $script:requests.Add($Uri.AbsoluteUri)
+                return [Threading.Tasks.Task]::FromCanceled[Net.Http.HttpResponseMessage]([Threading.CancellationToken]::new($true))
+            }
+            'QueueOverlap' {
+                $script:requests.Add($Uri.AbsoluteUri)
+                $response.Content=[Net.Http.StringContent]::new('{"value":[]}')
+                if ($script:requests.Count -le 2) {
+                    $source=[Threading.Tasks.TaskCompletionSource[Net.Http.HttpResponseMessage]]::new()
+                    $script:heldPages.Add(@{Source=$source; Response=$response})
+                    return $source.Task
+                }
+                if ($script:requests.Count -eq 9) {
+                    foreach ($held in $script:heldPages) { $held.Source.SetResult($held.Response) }
+                }
+            }
+            'QueueBadLink' {
+                $script:requests.Add($Uri.AbsoluteUri)
+                $response.Content=[Net.Http.StringContent]::new('{"value":[],"@odata.nextLink":"https://other.example.org/v1.0/admin/exchange/tracing/messageTraces"}')
+            }
+            'QueueThrottle' {
+                $script:requests.Add($Uri.AbsoluteUri)
+                $response.StatusCode=[Net.HttpStatusCode]::TooManyRequests
+                $response.Headers.Add('Retry-After','480')
+                $response.Content=[Net.Http.StringContent]::new('{"error":{"code":"TooManyRequests"}}')
+            }
+            default {
+                $fixture = Invoke-TraceGet $Uri.AbsoluteUri fixture TenantQueue
+                $response.Content = [Net.Http.StringContent]::new(($fixture | ConvertTo-Json -Depth 6 -Compress))
+            }
+        }
+        return [Threading.Tasks.Task]::FromResult($response)
+    }
+    $client | Add-Member ScriptMethod Dispose {}
+    return $client
+}
 $TraceSettings.MaxPages=2; $script:responseMode='QueuePages'; $script:requests.Clear()
 Invoke-TenantQueueWorker $pollStart
 $queue=$result.TenantQueue
@@ -246,8 +305,53 @@ $script:responseMode='Empty'; $script:requests.Clear()
 Invoke-TenantQueueWorker $pollStart
 if (-not $result.TenantQueue.Complete -or $actualChecks.TenantQueueQuery -ne 'Passed' -or $result.TenantQueue.PendingMessages -ne 0 -or
     $result.TenantQueue.PendingRecipients -ne 0 -or $script:requests.Count -ne 9) {throw 'Empty full queue scan was not represented as a measured zero.'}
-$queueBackoff=@{TenantId=$TenantId; ClientId=$TraceSettings.ClientId; UntilUtc=[datetimeoffset]::UtcNow.AddMinutes(10).ToString('o')}
-[IO.File]::WriteAllText((Join-Path $LogDirectory '.trace-backoff-TenantQueue.json'),($queueBackoff|ConvertTo-Json))
+# Two slow windows must leave the third slot available to finish all other
+# windows. The first pair settles only after the ninth request is in flight.
+$script:heldPages=[Collections.Generic.List[object]]::new()
+$script:responseMode='QueueOverlap'; $script:requests.Clear(); $script:queueEvents.Clear()
+$WorkerDeadlineUtc=[datetimeoffset]::UtcNow.AddSeconds(10)
+Invoke-TenantQueueWorker $pollStart
+if (-not $result.TenantQueue.Complete -or $actualChecks.TenantQueueQuery -ne 'Passed' -or $script:requests.Count -ne 9) {
+    throw 'Slow windows blocked independent queue requests.'
+}
+$inFlight=0; $peak=0
+foreach ($event in $script:queueEvents) {
+    if ($event.Code -eq 'PageStarted') { $inFlight++; $peak=[math]::Max($peak,$inFlight) }
+    if ($event.Code -eq 'PageCompleted') { $inFlight-- }
+}
+if ($peak -ne 3 -or $inFlight -ne 0) { throw 'Incorrect queue concurrency or missing progress events.' }
+
+$script:responseMode='QueueBadLink'; $script:requests.Clear()
+Invoke-TenantQueueWorker $pollStart
+if ($result.TenantQueue -or $actualChecks.TenantQueueQuery -ne 'Failed' -or ($script:requests -match 'other.example')) {
+    throw 'Untrusted queue continuation URL accepted.'
+}
+$script:responseMode='QueueHang'; $script:requests.Clear(); $script:queueEvents.Clear()
+$WorkerDeadlineUtc=[datetimeoffset]::UtcNow.AddSeconds(7)
+Invoke-TenantQueueWorker $pollStart
+if ($result.TenantQueue -or $actualChecks.TenantQueueQuery -ne 'Timeout' -or $script:requests.Count -ne 3 -or -not $script:lastQueueCancellation.IsCancellationRequested) {
+    throw 'Deadline did not cancel pending pages and publish a timeout checkpoint.'
+}
+$expiry=@($script:queueEvents | Where-Object Code -eq 'ScanDeadline')
+if ($expiry.Count -ne 1 -or $expiry[0].Details.OutstandingPages.Count -ne 3) { throw 'Queue deadline diagnostics lost the outstanding windows.' }
+$WorkerDeadlineUtc=[datetimeoffset]::UtcNow.AddSeconds(60)
+$script:responseMode='QueueRequestTimeout'; $script:requests.Clear(); $script:queueEvents.Clear()
+Invoke-TenantQueueWorker $pollStart
+$expiredRequest=@($script:queueEvents | Where-Object Code -eq 'RequestTimeout')
+if ($result.TenantQueue -or $actualChecks.TenantQueueQuery -ne 'Timeout' -or $expiredRequest.Count -ne 1 -or
+    $expiredRequest[0].Details.Window -lt 1 -or $expiredRequest[0].Details.Page -ne 1 -or $expiredRequest[0].Details.RequestLimitSeconds -ne 20) {
+    throw 'HTTP timeout published as a queue reading or missing page diagnostics.'
+}
+$script:responseMode='QueueTokenTimeout'; $script:requests.Clear(); $script:queueEvents.Clear()
+Invoke-TenantQueueWorker $pollStart
+if ($result.TenantQueue -or $actualChecks.TenantQueueQuery -ne 'Timeout' -or $script:requests.Count -or
+    @($script:queueEvents | Where-Object Code -eq 'TokenTimeout').Count -ne 1) { throw 'Token timeout was misclassified.' }
+
+$script:responseMode='QueueThrottle'; $script:requests.Clear()
+Invoke-TenantQueueWorker $pollStart
+if ($result.TenantQueue -or $actualChecks.TenantQueueQuery -ne 'Failed') { throw 'Throttled scan produced a count.' }
+$backoff=(Get-Content -Raw -LiteralPath (Join-Path $LogDirectory '.trace-backoff-TenantQueue.json') | ConvertFrom-Json)
+if ([datetimeoffset]$backoff.UntilUtc -lt [datetimeoffset]::UtcNow.AddSeconds(470)) { throw 'Lost Graph Retry-After.' }
 $script:requests.Clear()
 Invoke-TenantQueueWorker $pollStart
 if ($result.TenantQueue -or $actualChecks.TenantQueueQuery -ne 'Failed' -or $script:requests.Count) {throw 'Tenant queue ignored its retry deadline.'}

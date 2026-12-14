@@ -23,6 +23,7 @@ function Invoke-ServiceWorker {
     if (-not [IO.Directory]::Exists($workerDir) -or ((Get-Item -LiteralPath $workerDir -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'Missing or unsafe private worker directory.' }
     $context=Get-Content -LiteralPath (Join-Path $workerDir "$WorkerRole.input.json") -Raw | ConvertFrom-Json -AsHashtable
     if ($context.TestId -ne $testId -or $context.WorkerRole -ne $WorkerRole -or $context.MailboxId -ne $MailboxId -or $context.ClientId -ne $ClientId.ToString('D') -or $context.TenantId -ne $TenantId.ToString('D') -or $context.ImapMailbox -ne $ImapMailbox -or $context.SmtpFromAddress -ne $FromAddress) { throw 'Worker configuration differs from the coordinator configuration.' }
+    $script:WorkerDeadlineUtc=[datetimeoffset](ConvertTo-UtcTimestamp $context.WorkerDeadlineUtc)
     $logFile=Join-Path $workerDir "$WorkerRole.log"
     [IO.File]::WriteAllText($logFile,''); Set-UnixOutputMode $logFile '0600'
     $result.WorkerRole=$WorkerRole; $result.WorkerComplete=$false
@@ -152,8 +153,13 @@ function Get-WorkerDependencies([string]$Role) {
         Cleanup { 'SMTP'; 'GraphMail'; 'IMAP' }
     }
 }
-function Start-ServiceWorker([string]$Role) {
+function Start-ServiceWorker([string]$Role,[datetimeoffset]$CoordinatorDeadlineUtc) {
+    $clock=[Diagnostics.Stopwatch]::StartNew()
+    $startedUtc=[datetimeoffset]::UtcNow
+    $workerDeadline=$startedUtc.AddSeconds($WorkerLimits[$Role])
+    if ($CoordinatorDeadlineUtc -lt $workerDeadline) { $workerDeadline=$CoordinatorDeadlineUtc }
     $context=[ordered]@{TestId=$testId;CoordinatorStartedUtc=$result.StartedUtc;WorkerRole=$Role;TenantId=$TenantId.ToString('D');ClientId=$ClientId.ToString('D');MailboxId=$MailboxId;ImapMailbox=$ImapMailbox;SmtpFromAddress=$FromAddress;Checks=$checks}
+    $context.WorkerDeadlineUtc=$workerDeadline.ToString('o')
     foreach ($key in @('SmtpStartedUtc','SmtpAcceptedUtc','ReceivedUtc','ReceivedInternetMessageId','GraphMessageId','GraphVerification','ImapVerification','DeliverySeconds','GraphVisibleSeconds','ImapVisibleSeconds')) { $context[$key]=$result[$key] }
     Write-Atomic (Join-Path $workerDir "$Role.input.json") ($context | ConvertTo-Json -Depth 12 -Compress)
     $psi=[Diagnostics.ProcessStartInfo]::new()
@@ -163,9 +169,9 @@ function Start-ServiceWorker([string]$Role) {
     $psi.Environment['MAILFLOW_WORKER_RUN_ID']=$testId
     $proc=[Diagnostics.Process]::Start($psi)
     Write-Log "Started $Role worker; maximum $($WorkerLimits[$Role]) seconds."
-    return @{Process=$proc;Clock=[Diagnostics.Stopwatch]::StartNew();StartedUtc=[datetimeoffset]::UtcNow.ToString('o')}
+    return @{Process=$proc;Clock=$clock;StartedUtc=$startedUtc.ToString('o')}
 }
-function Merge-ServiceWorker([string]$Role,$State,[string]$EndState) {
+function Merge-ServiceWorker([string]$Role,$State,[string]$EndState,[string]$TimeoutReason) {
     $path=Join-Path $workerDir "$Role.json"; $report=$null
     try { if ([IO.File]::Exists($path)) { $report=Get-Content -LiteralPath $path -Raw | ConvertFrom-Json -AsHashtable } } catch {}
     $valid=$report -and $report.TestId -eq $testId -and $report.WorkerRole -eq $Role -and $report.MailboxId -eq $MailboxId -and $report.ClientId -eq $ClientId.ToString('D')
@@ -173,11 +179,15 @@ function Merge-ServiceWorker([string]$Role,$State,[string]$EndState) {
     $owned=@(Get-WorkerChecks $Role)
     foreach ($key in $owned) {
         if ($valid -and $report.Checks[$key].Status -in @('Passed','Failed','Timeout','Mismatch','Skipped')) { $checks[$key]=$report.Checks[$key] }
-        else { Set-Check $key $(if ($EndState -eq 'TimedOut') {'Timeout'} else {'Failed'}) 'Worker did not return this check.' }
+        else {
+            $detail=if ($TimeoutReason) { $TimeoutReason } else { 'Worker did not return this check.' }
+            Set-Check $key $(if ($EndState -eq 'TimedOut') {'Timeout'} else {'Failed'}) $detail
+        }
     }
     # A worker killed after its last checkpoint is still not a clean execution.
     if ($EndState -ne 'Completed' -and @($owned | Where-Object { $checks[$_].Status -in @('Failed','Timeout','Mismatch') }).Count -eq 0) {
-        Set-Check $owned[-1] $(if ($EndState -eq 'TimedOut') {'Timeout'} else {'Failed'}) 'Worker did not complete normally.'
+        $detail=if ($TimeoutReason) { $TimeoutReason } else { 'Worker did not complete normally.' }
+        Set-Check $owned[-1] $(if ($EndState -eq 'TimedOut') {'Timeout'} else {'Failed'}) $detail
     }
     if ($valid) {
         foreach ($diag in @($report.Diagnostics)) { if ($diag) { $result.Diagnostics.Add($diag) } }
@@ -187,7 +197,7 @@ function Merge-ServiceWorker([string]$Role,$State,[string]$EndState) {
             IMAP { 'ImapVerification';'ImapVisibleSeconds' }
             Cleanup { 'MailDeleted' }
             Transport { 'Transport' }
-            TenantQueue { 'TenantQueue' }
+            TenantQueue { if ($EndState -eq 'Completed' -and $checks.TenantQueueQuery.Status -eq 'Passed') { 'TenantQueue' } }
             Quarantine { 'Quarantine' }
         }
         if ($fields) { foreach ($key in @($fields)) { $result[$key]=$report[$key] } }
@@ -210,6 +220,7 @@ function Invoke-ParallelMonitoring {
     $active=@{}; $done=@{}; $cycle=[Diagnostics.Stopwatch]::StartNew()
     # Reserve time for sanitization and publication before the outer watchdog.
     $deadline=[math]::Max(1,$DashboardSettings.MaxRunSeconds-30)
+    $coordinatorDeadlineUtc=[datetimeoffset]::UtcNow.AddSeconds($deadline)
     try {
         while ($done.Count -lt $todo.Count) {
             foreach ($role in $todo) {
@@ -224,7 +235,7 @@ function Invoke-ParallelMonitoring {
                     foreach ($key in @(Get-WorkerChecks $role)) { Set-Check $key Timeout 'Global worker budget exhausted before start.' }
                     $done[$role]=$true; continue
                 }
-                try { $active[$role]=Start-ServiceWorker $role }
+                try { $active[$role]=Start-ServiceWorker $role $coordinatorDeadlineUtc }
                 catch {
                     Write-FailureDiagnostic $role StartWorker $_
                     foreach ($key in @(Get-WorkerChecks $role)) { Set-Check $key Failed 'Unable to start worker.' }
@@ -232,14 +243,17 @@ function Invoke-ParallelMonitoring {
                 }
             }
             foreach ($role in @($active.Keys)) {
-                $state=$active[$role]; $proc=$state.Process; $end=$null
+                $state=$active[$role]; $proc=$state.Process; $end=$null; $timeoutReason=$null
                 if ($proc.HasExited) { $end='Completed' }
                 elseif ($state.Clock.Elapsed.TotalSeconds -ge $WorkerLimits[$role] -or $cycle.Elapsed.TotalSeconds -ge $deadline) {
-                    $end='TimedOut'; Write-Log "Terminating timed-out $role worker." 'WARN'
+                    $end='TimedOut'
+                    $limit=if ($cycle.Elapsed.TotalSeconds -ge $deadline) { "coordinator budget (${deadline} s)" } else { "worker limit ($($WorkerLimits[$role]) s)" }
+                    $timeoutReason="$role reached the $limit after $([math]::Round($state.Clock.Elapsed.TotalSeconds,1)) s of worker runtime."
+                    Write-Log "Terminating timed-out $role worker. $timeoutReason" 'WARN'
                     try { $proc.Kill($true) } catch { if (-not $proc.HasExited) { throw } }
                     if (-not $proc.WaitForExit(3000)) { throw 'Worker termination failed; outer watchdog must recover.' }
                 }
-                if ($end) { Merge-ServiceWorker $role $state $end; $proc.Dispose(); $active.Remove($role); $done[$role]=$true }
+                if ($end) { Merge-ServiceWorker $role $state $end $timeoutReason; $proc.Dispose(); $active.Remove($role); $done[$role]=$true }
             }
             if ($done.Count -lt $todo.Count) { Start-Sleep -Milliseconds 150 }
         }

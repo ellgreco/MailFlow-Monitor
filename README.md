@@ -1,10 +1,12 @@
-# MailFlow Monitor 4.4.0
+# MailFlow Monitor 4.4.1
 
 MailFlow Monitor checks authenticated SMTP submission and Exchange Online mailbox services. Three optional PowerShell workers independently query tenant-wide pending messages, transport activity and quarantine activity using Microsoft Graph Message Trace. The status page is static HTML with embedded JavaScript. The page includes the sanitized run history. The browser calculates the historical statistics and renders all four charts locally.
 
-[Open the interactive sample dashboard](example-status.html) · [Desktop preview](screenshots/MailFlow-Monitor-v4.4.0-desktop.png) · [Mobile preview](screenshots/MailFlow-Monitor-v4.4.0-mobile.png). All sample measurements are synthetic.
+[Open the interactive sample dashboard](example-status.html) · [Desktop preview](screenshots/MailFlow-Monitor-v4.4.1-desktop.png) · [Mobile preview](screenshots/MailFlow-Monitor-v4.4.1-mobile.png). All sample measurements are synthetic.
 
-## 1. Upgrade to 4.4.0
+## 1. Upgrade to 4.4.1
+
+**From 4.4.0.** Keep your deployed `config.ini`, private `log/` directory and cron entries. Install the release scripts and complete `lib/` directory together. The next publication adds the dashboard tabs. The tenant queue scan uses the existing trace credentials and configured timeouts. If your web server pins the dashboard script hash, update it using section 9.
 
 **From 4.3.0.** Keep your private `config.ini`, `log/` and scheduler. Install the release scripts and complete `lib/` directory together. The compact dashboard uses the configured site header as its heading. The independent tenant-wide pending count is available on the first complete scan. The first interval poll covers one configured monitoring interval and establishes the baseline for subsequent rechecks. Older hourly results remain available as historical data. The new transport counts use the existing trace app and permissions. Update any Content Security Policy hash pinned to the embedded dashboard script (section 9).
 
@@ -16,11 +18,11 @@ MailFlow Monitor checks authenticated SMTP submission and Exchange Online mailbo
 
 **From 4.2.1.** Install the release scripts and the complete `lib/` directory. Keep your existing `config.ini`, cron entries and `log/` directory. The first coordinated run applies the retention rules in section 9 to existing files. The next daily rotation archives the existing continuous log intact.
 
-**From 4.2.0.** Keep your private `config.ini` and `log/`. Install the release scripts and the complete `lib/` directory together. The next scheduled run rebuilds the live HTML with embedded history from your existing reports. Verify the footer reads **4.4.0** after reloading the page. If your web server uses script hashes, update the allowed dashboard script hash (section 9).
+**From 4.2.0.** Keep your private `config.ini` and `log/`. Install the release scripts and the complete `lib/` directory together. The next scheduled run rebuilds the live HTML with embedded history from your existing reports. Verify the footer reads **4.4.1** after reloading the page. If your web server uses script hashes, update the allowed dashboard script hash (section 9).
 
 **From 4.1.1.** Install the new application files, including the new `lib/sekura.css` stylesheet and the rest of `lib/`. Keep your private `config.ini` and `log/` directory. Your existing monitoring history and branding settings carry over to the next published dashboard.
 
-**From 4.1.0.** Keep your private `config.ini` and `log/` directory. Install the updated application files. The release introduced latest transport observations. In 4.4.0 the Tenant mail flow section follows Monitoring history.
+**From 4.1.0.** Keep your private `config.ini` and `log/` directory. Install the updated application files. The release introduced latest transport observations. Open the Tenant mail flow tab to see current measurements.
 
 **From 4.0.0.** Keep your private `config.ini` and `log/` directory. Replace the application files, including the complete `lib/` directory. The next publication generates the new layout from your existing history. The runtime supports the old INI. Add the optional `[Branding]` section to restore your organization’s name, or to customize the title, logo, footer and colors. Before running the administrative helpers, set `[Administration] ScopeName` to the name of your **existing** dedicated scope or pass it explicitly. For the permissions diagnostic also supply your mailbox app’s enterprise application object ID. See sections 6 and 7. Validate the configuration with `pwsh -NoProfile -File ./Test-MailServices.ps1 -ValidateOnly`.
 
@@ -197,7 +199,7 @@ FailureWarningMinCount=5
 
 TenantId is shared from `[Entra]`. Use a different ClientId; validation rejects reuse. `Enabled=false` disables all three trace workers; no trace credential is required in that mode. With certificate authentication clear the secret and configure the trace certificate's thumbprint.
 
-Run `-ValidateOnly`, then a monitored execution. In `log/latest.json` inspect `TraceQuery`, `QuarantineQuery`, and the separate `Transport` and `Quarantine` summaries. A complete tenant summary contains `Scope="Tenant"`, `Complete=true`, `WindowStartUtc`, `WindowEndUtc`, `CollectedUtc` and `Total`. `Total` counts recipient deliveries. A single message to several recipients can contribute several rows. For the headline queue total in `status.json`, read `TenantQueue.PendingMessages` and `TenantQueue.CollectedUtc`. A null `TenantQueue` means unavailable. `Transport.PendingMessages` counts new pending messages in the latest interval. `Transport.PreviouslyPendingMessages` counts confirmed carryover. `Transport.ObservedPendingMessages` is the distinct union of those two tracked sets when both were assessed.
+Run `-ValidateOnly`, then a monitored execution. In `log/latest.json` inspect `TenantQueueQuery`, `TraceQuery` and `QuarantineQuery` for the outcome of each independent query. A complete tenant summary contains `Scope="Tenant"`, `Complete=true`, `WindowStartUtc`, `WindowEndUtc`, `CollectedUtc` and `Total`. `Total` counts recipient deliveries. A single message to several recipients can contribute several rows. For the headline queue total in `status.json`, read `TenantQueue.PendingMessages` and `TenantQueue.CollectedUtc`. A null `TenantQueue` means unavailable. `Transport.PendingMessages` counts new pending messages in the latest interval. `Transport.PreviouslyPendingMessages` counts confirmed carryover. `Transport.ObservedPendingMessages` is the distinct union of those two tracked sets when both were assessed.
 
 ### 5.3 What each worker measures
 
@@ -220,7 +222,18 @@ Run `-ValidateOnly`, then a monitored execution. In `log/latest.json` inspect `T
 
 A long pause can produce a longer catch-up interval. If the interval exceeds Graph’s 10-day query limit, or a long catch-up exceeds `MaxPages`, the worker can start a new baseline from one configured monitoring interval. The dashboard shows the uncovered range. Previously tracked pending recipients are rechecked wherever available even if the arrivals window was shortened. If a tracked receipt is beyond Graph retention, the earlier pending count is unavailable for that poll. Only a successful replacement collection can commit the new checkpoint. The private checkpoint stores UTC timestamps, tenant/application identity and a hash of each outstanding trace/recipient pair. Public outputs contain only time ranges and aggregate measurements. An unreadable private checkpoint makes interval transport unavailable. Restore the checkpoint from a known-good backup, or move it aside to establish an explicit first-run baseline. The independent tenant-wide count can still run.
 
-Graph returns up to 5,000 recipient rows per page. The new arrivals list, older pending rechecks, and quarantine collection have bounded page budgets. The tenant-wide total scans at most nine periods of up to 10 days each. Each period has a MaxPages cap, with a shared maximum of eight plus MaxPages requests across the scan (13 by default). A 429 response records a private backoff for the affected worker. `LookbackHours` controls the standalone probe diagnostic. [Graph Message Trace limits and paging](https://learn.microsoft.com/en-us/graph/api/messagetracingroot-list-messagetraces?view=graph-rest-1.0)
+Graph returns up to 5,000 recipient rows per page. The new arrivals list, older pending rechecks, and quarantine collection have bounded page budgets. The tenant-wide total scans up to nine periods of at most ten days each, with up to three requests in flight. Each period follows its own pagination chain. The existing per-period `MaxPages` cap and the shared budget of eight plus `MaxPages` requests (13 by default for nine periods) apply across the scan. The worker publishes a count only after every period and continuation page has completed. A 429 response records a private backoff for the affected worker. `LookbackHours` controls the standalone probe diagnostic. [Graph Message Trace limits and paging](https://learn.microsoft.com/en-us/graph/api/messagetracingroot-list-messagetraces?view=graph-rest-1.0)
+
+### Diagnose a tenant queue timeout
+
+Find the run ID in the private `log/MailFlow-Monitor.log`. The queue worker records token acquisition, the window and page number as each request starts, and elapsed milliseconds as each page completes. `ScanIncomplete` records how many windows finished and how many requests were issued. `RequestTimeout` identifies the affected window and page, its elapsed time and the configured request limit. `ScanDeadline` lists the requests still outstanding when the scan budget expired. `TokenTimeout` points to authentication. A hard termination records whether the individual worker or the coordinator reached its limit. If a worker is killed before it writes its final checkpoint, the continuous log can contain more detail than `latest.json`.
+
+```powershell
+Select-String -LiteralPath ./log/MailFlow-Monitor.log -Pattern 'TenantQueue' |
+    Select-Object -Last 40 | ForEach-Object { $_.Line }
+```
+
+`[Monitoring] RequestTimeoutSeconds` limits an individual HTTP request. `[Workers] TenantQueueMaxSeconds` includes process startup, authentication, paging and result processing. The queue worker reserves five seconds to save its result before the earlier of its own deadline and the coordinator deadline. Any incomplete scan displays **Unavailable**. A count of **0** means all windows and pages completed and no messages were pending in the trace.
 
 ## 6. Configuration reference
 
@@ -369,7 +382,7 @@ Create a dedicated account and paths for a **new installation**. Use the existin
 sudo useradd --system --user-group --create-home --home-dir /var/lib/mailflow-monitor --shell /usr/sbin/nologin mailflow
 sudo install -d -o root -g mailflow -m 0750 /opt/mailflow-monitor
 mkdir -p ./mailflow-release
-unzip MailFlow-Monitor-v4.4.0.zip -d ./mailflow-release
+unzip MailFlow-Monitor-v4.4.1.zip -d ./mailflow-release
 sudo cp -a ./mailflow-release/. /opt/mailflow-monitor/
 sudo chown -R root:mailflow /opt/mailflow-monitor
 sudo chmod -R u=rwX,g=rX,o= /opt/mailflow-monitor
@@ -421,7 +434,7 @@ Check the system/cron timezone (`timedatectl`) and use `Europe/Stockholm` if app
 
 The dashboard uses design tokens and component styles from Sekura Design MCP 3.2.2 and follows its dashboard layout guidance. The publisher embeds the styles in the generated HTML, so the browser can display the page without contacting the design service. The default header reads **MailFlow Monitor**. Set your own identity and color overrides under `[Branding]` in `config.ini`. [Sekura Design](https://apps.tsiortos.com/sekuradesign)
 
-The status panel beneath the site header shows end-to-end delivery and overall Exchange mailbox health side by side, followed by the last completed check, the last successful delivery run and the monitoring schedule. The five performance KPIs follow immediately below it. Monitoring history appears next. When message tracing is enabled, Tenant mail flow sits directly below the four history charts and above Service checks. The history area displays four graphs in reading order, two per row on desktop and one per row on narrow screens. Select 7, 14 or 30 days to change the graphs’ period. Each period ends on the configured local date when the snapshot was published. Freshness and the monitoring schedule continue to use the browser’s current time.
+The status panel beneath the site header shows end-to-end delivery and overall Exchange mailbox health side by side, followed by the last completed check, the last successful delivery run and the monitoring schedule. The five performance KPIs follow immediately below it. Three tabs follow the KPIs. **Monitoring history** opens by default. **Service checks** shows the latest run by group. **Tenant mail flow** shows the tenant transport and quarantine measurements, or an explanation when trace collection is disabled. Select a tab with a click or tap. With keyboard focus on a tab, use Left or Right to change tabs and Home or End to jump to the first or last one. The chosen tab has a linkable URL and stays selected on refresh. The history area displays four graphs in reading order, two per row on desktop and one per row on narrow screens. Select 7, 14 or 30 days to change the graphs’ period. Each period ends on the configured local date when the snapshot was published. Freshness and the monitoring schedule continue to use the browser’s current time.
 
 | Graph | Reading the graph |
 |---|---|

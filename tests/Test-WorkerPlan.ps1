@@ -16,10 +16,17 @@ try {
     $result=@{Diagnostics=[Collections.Generic.List[object]]::new();Lifecycle=@{};Workers=@{}}
     $report=@{TestId=$testId;WorkerRole='Calendar';MailboxId=$MailboxId;ClientId=$ClientId.ToString('D');Checks=@{CalendarCreate=@{Status='Passed'};Calendar=@{Status='Passed'}};Lifecycle=@{Calendar=@{Created=$true;Verified=$true;Deleted=$false}};WorkerComplete=$false}
     [IO.File]::WriteAllText((Join-Path $workerDir 'Calendar.json'),($report|ConvertTo-Json -Depth 10))
-    function Set-Check($Name,$State,$Detail,$Seconds) { $checks[$Name].Status=$State }
+    function Set-Check($Name,$State,$Detail,$Seconds) { $checks[$Name].Status=$State; $checks[$Name].Detail=$Detail }
     function Write-Log($Message,$Level) {}
     function Get-Elapsed($Watch) { 1.0 }
     Merge-ServiceWorker Calendar @{StartedUtc=[datetimeoffset]::UtcNow.ToString('o');Clock=[Diagnostics.Stopwatch]::StartNew()} TimedOut
     if ($checks.CalendarCreate.Status -ne 'Passed' -or $checks.Calendar.Status -ne 'Passed' -or $checks.CalendarDelete.Status -ne 'Timeout' -or $checks.IMAPMail.Status -ne 'Passed' -or $result.Workers.Calendar.State -ne 'TimedOut') { throw 'Incorrect isolated worker checkpoint recovery.' }
+    $report.WorkerRole='TenantQueue'
+    $report.Checks=@{TenantQueueQuery=@{Status='Passed'}}
+    $report.TenantQueue=@{PendingMessages=3}
+    [IO.File]::WriteAllText((Join-Path $workerDir 'TenantQueue.json'),($report|ConvertTo-Json -Depth 10))
+    $limitReason='TenantQueue reached the worker limit (120 s) after 120.2 s of worker runtime.'
+    Merge-ServiceWorker TenantQueue @{StartedUtc=[datetimeoffset]::UtcNow.ToString('o');Clock=[Diagnostics.Stopwatch]::StartNew()} TimedOut $limitReason
+    if ($result.TenantQueue -or $checks.TenantQueueQuery.Status -ne 'Timeout' -or $checks.TenantQueueQuery.Detail -ne $limitReason) { throw 'A timed-out scan must retain its reason and publish no count.' }
 } finally { Remove-Item -LiteralPath $workerDir -Recurse -Force }
 Write-Host 'Offline worker plan and checkpoint fixtures passed.'

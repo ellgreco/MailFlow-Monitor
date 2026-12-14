@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  {{REFRESH_META}}
+  <noscript>{{REFRESH_META}}</noscript>
   <title>{{BROWSER_TITLE}}</title>
   <style>
 {{STYLE}}
@@ -62,8 +62,13 @@
         <div class="metric-history"><small class="metric-average">30-day avg: —</small><span class="spark" aria-hidden="true"></span></div>
       </div>
     </section>
-    <section class="trends" aria-labelledby="trends-title">
-      <div class="section-heading"><div><h2 id="trends-title">Monitoring history</h2><p class="history-note" id="history-note" role="status">The charts require JavaScript. If this message remains, check the browser console for a blocked or failed dashboard script.</p></div><label class="range-label" for="range">Period <select class="sk-select" id="range" disabled><option value="7">Last 7 days</option><option value="14">Last 14 days</option><option value="30" selected>Last 30 days</option></select></label></div>
+    <div class="dashboard-tabs" id="dashboard-tabs" role="tablist" aria-label="Dashboard sections" hidden>
+      <button type="button" role="tab" id="tab-history" aria-controls="monitoring-history">Monitoring history</button>
+      <button type="button" role="tab" id="tab-checks" aria-controls="service-checks">Service checks</button>
+      <button type="button" role="tab" id="tab-tenant" aria-controls="tenant-mail-flow">Tenant mail flow</button>
+    </div>
+    <section class="trends" id="monitoring-history" aria-labelledby="trends-title">
+      <div class="section-heading"><div><h2 id="trends-title">Monitoring history</h2><p class="history-note" id="history-note" role="status">Enable JavaScript to view monitoring history.</p></div><label class="range-label" for="range">Period <select class="sk-select" id="range" disabled><option value="7">Last 7 days</option><option value="14">Last 14 days</option><option value="30" selected>Last 30 days</option></select></label></div>
       <div class="trend-grid" id="trend-grid">
         <section class="sk-card sk-card--flat chart-panel" aria-labelledby="group-title">
           <h3 class="sk-card__title" id="group-title">Service group performance</h3>
@@ -93,12 +98,15 @@
       </div>
       <div class="coverage" id="coverage" hidden></div>
       <details class="history-details" id="category-details" hidden><summary>Category statistics and measurement counts</summary><div class="table-wrap"><table aria-label="Category statistics"><thead><tr><th scope="col">Category</th><th scope="col">Avg (s)</th><th scope="col">Failed</th><th scope="col">Executed</th><th scope="col">Skipped</th></tr></thead><tbody id="category-rows"></tbody></table></div><p class="chart-hint">Delivery time uses Graph-verified receipt. Each executed check counts once in the failure rate.</p></details>
-      <noscript><p>Enable JavaScript to view the graphs and monitoring schedule.</p></noscript>
     </section>
-    <section class="transport-panel" id="transport-panel" aria-labelledby="transport-title" hidden>
+    <section class="checks-panel" id="service-checks" aria-labelledby="checks-title">
+      <div class="section-heading"><div><h2 id="checks-title">Service checks</h2><p class="group-help">End-to-end status requires SMTP submission and verification of the same message through both Graph and IMAP. Overall service status tracks the Exchange Online mailbox checks. Transport and quarantine report separately.</p></div><div class="group-actions" id="group-actions" hidden><button type="button" class="sk-button sk-button--secondary" id="expand-all">Expand all</button><button type="button" class="sk-button sk-button--secondary" id="collapse-all">Collapse all</button></div></div>
+{{GROUPS}}
+    </section>
+    <section class="transport-panel" id="tenant-mail-flow" aria-labelledby="transport-title">
       <h2 id="transport-title">Tenant mail flow</h2>
-      <p class="subtle">Message trace trends over the last 24 hours.</p>
-      <div class="trace-groups">
+      <p class="subtle" id="tenant-note">Enable JavaScript to view tenant mail flow.</p>
+      <div class="trace-groups" id="transport-panel" hidden>
         <div class="sk-card sk-card--flat trace-group" id="transport-kpis">
           <h3 class="sk-card__title">Exchange Online transport</h3>
           <div class="tenant-queue" id="tenant-queue" role="group" aria-labelledby="tenant-queue-label">
@@ -117,11 +125,6 @@
           <p class="trace-facts chart-hint"></p>
         </div>
       </div>
-    </section>
-    <section class="checks-panel" aria-labelledby="checks-title">
-      <div class="section-heading"><h2 id="checks-title">Service checks</h2><div class="group-actions" id="group-actions" hidden><button type="button" class="sk-button sk-button--secondary" id="expand-all">Expand all</button><button type="button" class="sk-button sk-button--secondary" id="collapse-all">Collapse all</button></div></div>
-      <p class="group-help">End-to-end status requires SMTP submission and verification of the same message through both Graph and IMAP. Overall service status tracks the Exchange Online mailbox checks. Transport and quarantine report separately.</p>
-{{GROUPS}}
     </section>
   </main>
   <footer class="site-footer"><div class="shell footer-content"><span>Version {{VERSION}}</span>{{FOOTER_BRAND}}<span class="footer-links"><a href="{{STATUS_JSON_URL}}">status.json</a><a href="{{STATS_JSON_URL}}">stats.json</a></span><span>{{FOOTER_TEXT}}</span></div></footer>
