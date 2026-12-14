@@ -63,6 +63,7 @@ try {
     }
     $html = Get-Content -LiteralPath $HtmlOutputPath -Raw
     $public = Get-Content -LiteralPath (Join-Path $StatusDirectory 'status.json') -Raw
+    if (-not $html.Contains('A dash marks an unrecorded limit.') -or -not $html.Contains('The trace monitoring state was not recorded.')) { throw 'Missing configuration must not present defaults as recorded thresholds.' }
     if ($html -match '\{\{[A-Z_]+\}\}' -or $html -notmatch '1 of 2 stages passed' -or $html -notmatch '11 of 12 Exchange Online mailbox checks passed') { throw 'Status template fields were not resolved correctly.' }
     if ($html -notmatch 'id="checked" datetime="2026-12-04T10:00:00(?:\.[0-9]+)?(?:Z|\+00:00)"' -or $html -notmatch '2026-12-04 11:00:00 CET' -or $html -notmatch 'data-group=.{1}LocalSMTP' -or $html -notmatch 'data-group=.{1}ExchangeOnline') { throw 'Missing time or service groups.' }
     if ($html -match 'PRIVATE_FIXTURE_ONLY' -or $public -match 'PRIVATE_FIXTURE_ONLY' -or $html.Contains($testId) -or $public.Contains($testId)) { throw 'Private data escaped into public output.' }
@@ -80,6 +81,28 @@ try {
         if (-not $html.Contains([IO.File]::ReadAllText((Join-Path $lib $asset)))) { throw "Generated HTML must embed $asset." }
     }
     if ($html -notmatch '<title>Mail services status \| MailFlow Monitor</title>') { throw 'Existing configurations should use the default dashboard title.' }
+    $runtime=@{
+        SmtpTimeoutSeconds=19; TimeoutSeconds=580; PollIntervalSeconds=13; RequestTimeoutSeconds=23; RequireInternetMessageId=$true
+        WorkerLimits=@{SMTP=41; GraphMail=301; IMAP=302; Calendar=71; Contacts=72; Cleanup=51; Transport=131; TenantQueue=132; Quarantine=133}
+        TraceSettings=@{StuckAfterMinutes=47; FailureWarningMinCount=14; FailureRateWarningPercent=7; MaxDetails=0; LateAfterMinutes=9; VisibilityGraceMinutes=21; MaxPages=6; Secret='PRIVATE_TRACE_CREDENTIAL'}
+        ClientSecret='PRIVATE_MAIL_CREDENTIAL'
+    }
+    $result.TraceEnabled=$false
+    Publish-Status -TemplateRoot $lib -RuntimeSettings $runtime
+    $customGuide=[IO.File]::ReadAllText($HtmlOutputPath)
+    foreach ($expected in @('These values apply to this run.', 'Tenant message tracing is disabled.',
+        'pending for 47 minutes or longer', 'at least 14 failed recipient deliveries', 'at least 7%',
+        'Samples up to 0 eligible', 'taking 9 minutes or longer', 'grace period of 21 minutes',
+        '6 pages per window and 14 requests', 'token with a reported lifetime of at least 626 s',
+        'Original SMTP Message-ID matching is required', 'poll for up to 580 s', 'interval of 13 s', 'timeout setting is 23 s',
+        'SMTP submission has a 19 s timeout', 'SMTP 41 s, Graph Mail 301 s, IMAP 302 s and mail cleanup 51 s',
+        'calendar operations share a 71 s', 'contact operations share a separate 72 s',
+        'Transport checks share a 131 s', 'pending scan has a separate 132 s', 'quarantine checks share a 133 s')) {
+        if (-not $customGuide.Contains($expected)) { throw "Missing effective threshold or limit: $expected" }
+    }
+    foreach ($path in @($HtmlOutputPath,(Join-Path $StatusDirectory 'status.json'),(Join-Path $StatusDirectory 'stats.json'))) {
+        if ([IO.File]::ReadAllText($path) -match 'PRIVATE_(?:MAIL|TRACE)_CREDENTIAL') { throw 'Runtime credentials leaked while rendering the guide.' }
+    }
     $DashboardSettings.Branding = @{
         Name = 'Example & Co'; Description = 'Ops <EU>'; PageTitle = 'Status {{VERSION}}'
         FooterText = 'Mail </script><x-brand-fixture>'; LogoPath = '/assets/mailflow.svg'

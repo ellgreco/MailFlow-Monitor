@@ -18,45 +18,53 @@
       <div class="guide-heading"><h2 id="test-help-title">Test guide</h2><a id="help-return" href="#monitoring-history">Back to dashboard</a></div>
       <h3>How to read the dashboard</h3>
       <p><strong>End-to-end status</strong> has two stages. The SMTP server must accept the probe, then both Graph and IMAP must verify that same message in the Inbox. If IMAP passes and Graph times out, IMAP has confirmed delivery. End-to-end status is Degraded because Graph verification is incomplete.</p>
-      <p><strong>Overall service status</strong> combines the 12 Exchange Online mailbox checks for Graph, IMAP, cleanup, calendar and contacts. Tenant transport and quarantine each have their own status. An incomplete trace query can make its group Unknown.</p>
-      <p><strong>Timing.</strong> Delivery to mailbox runs from the start of SMTP submission to the receipt timestamp on the Graph-verified message. Visible via Graph and Visible via IMAP run from the same start to the poll that verified it. Calendar and Contacts lifecycle times each sum three successful operations. All durations are in seconds. A dash means no measurement is available.</p>
+      <p><strong>Overall service status</strong> is Operational when all 12 Exchange Online mailbox checks pass. They cover Graph, IMAP, cleanup, calendar and contacts. Tenant transport and quarantine each have their own status. An incomplete trace query can make its group Unknown.</p>
+      <p><strong>Timing.</strong> Delivery to mailbox runs from the start of SMTP submission to the receipt timestamp on the Graph-verified message. Visible via Graph and Visible via IMAP run from the same start to the poll that verified it. Calendar and Contacts lifecycle times each sum three successful operations. All durations are in seconds. A dash means no measurement is available. Response-time averages and trends are informational. An increase alone does not change a check’s status.</p>
       <p><strong>Outcomes.</strong> Passed means the check met its condition. Failed means an operation failed or an alert threshold was reached. Timeout means the check reached a deadline. Mismatch means an item was observed but failed verification. Skipped means the check did not run or had no applicable sample. History counts Failed, Timeout and Mismatch in the failed percentage and excludes skipped checks from the denominator.</p>
+      <h3>Configured thresholds and time limits</h3>
+      <p>{{GUIDE_CONTEXT}} {{GUIDE_TRACE_STATE}}</p>
+      <p><strong>Mail verification.</strong> Graph and IMAP each poll for up to {{GUIDE_POLL}} s at a configured interval of {{GUIDE_INTERVAL}} s. The request timeout setting is {{GUIDE_REQUEST}} s. Graph also bounds each mailbox read by its remaining polling and worker time. Original SMTP Message-ID matching is {{GUIDE_ORIGINAL_ID}}. Both readers must agree on the received Message-ID when they verify the probe.</p>
+      <p><strong>Run limits.</strong> The watchdog allows {{GUIDE_RUN}} s for the run. Worker limits below include startup and authentication. The coordinator reserves 30 s for completion and publication, so workers may have less time. GraphMail and the tenant-wide pending query reserve a further 5 s to record results. During active monitoring, a completed result older than {{GUIDE_STALE}} s is stale.</p>
       <div class="guide-groups">
         <div><h3>Mail submission and mailbox access</h3>
+          <p>The worker time limits are SMTP {{GUIDE_SMTP_WORKER}} s, Graph Mail {{GUIDE_GRAPH_WORKER}} s, IMAP {{GUIDE_IMAP_WORKER}} s and mail cleanup {{GUIDE_CLEANUP_WORKER}} s.</p>
           <dl>
-            <dt data-check="SMTP">SMTP submission</dt><dd>Sends a uniquely marked message to the monitoring mailbox. A pass records acceptance by the configured SMTP server.</dd>
-            <dt data-check="GraphAuthentication">Graph authentication</dt><dd>Obtains an app-only access token for Microsoft Graph using the mailbox app’s credentials.</dd>
-            <dt data-check="GraphMailAccess">Graph Inbox access</dt><dd>Reads the Inbox message list in the configured mailbox. An empty list is a successful access check.</dd>
-            <dt data-check="GraphMail">Graph mail verification</dt><dd>Finds the submitted message in the Inbox and checks the sender, recipient, exact subject and body, and unique run ID. When configured, the original Message-ID must also match.</dd>
-            <dt data-check="IMAPAuthentication">IMAP authentication / Inbox</dt><dd>Authenticates with OAuth and opens the monitored Inbox read-only over IMAP.</dd>
-            <dt data-check="IMAPMail">IMAP mail visibility</dt><dd>Searches Inbox headers and verifies the probe’s exact subject and Message-ID under the configured matching rules. When both readers find the message, their received Message-IDs must agree.</dd>
-            <dt data-check="MailCleanup">Graph mail cleanup</dt><dd>After both readers finish, re-reads the Graph-verified message, checks its identity, deletes it and confirms it is absent from the Inbox. Cleanup is skipped if SMTP submission or Graph verification did not pass.</dd>
+            <dt data-check="SMTP">SMTP submission</dt><dd>Passes when the configured SMTP server accepts the uniquely marked message. SMTP submission has a {{GUIDE_SMTP}} s timeout.</dd>
+            <dt data-check="GraphAuthentication">Graph authentication</dt><dd>Passes when the mailbox app obtains a Graph token with a reported lifetime of at least {{GUIDE_TOKEN}} s.</dd>
+            <dt data-check="GraphMailAccess">Graph Inbox access</dt><dd>Requires HTTP 200 when reading the monitored Inbox message list. An empty list passes.</dd>
+            <dt data-check="GraphMail">Graph mail verification</dt><dd>Requires one message with the expected sender, recipient, exact subject, body and run ID. The original Message-ID rule above also applies. If no matching message appears before polling ends, this check times out.</dd>
+            <dt data-check="IMAPAuthentication">IMAP authentication / Inbox</dt><dd>Requires OAuth authentication and a successful read-only Inbox open over IMAP. The app token must have a reported lifetime of at least {{GUIDE_TOKEN}} s.</dd>
+            <dt data-check="IMAPMail">IMAP mail visibility</dt><dd>Requires the exact probe subject and a nonempty Message-ID in the Inbox headers. The Message-ID rules above apply. If the probe never appears during polling, this check times out.</dd>
+            <dt data-check="MailCleanup">Graph mail cleanup</dt><dd>After both readers finish, re-reads the exact Graph item and checks its identity. Passing requires HTTP 204 on deletion followed by HTTP 404 when reading the item. Cleanup is skipped if SMTP submission or Graph verification did not pass.</dd>
           </dl>
         </div>
         <div><h3>Calendar and contacts</h3>
+          <p>The three calendar operations share a {{GUIDE_CALENDAR_WORKER}} s worker limit. The three contact operations share a separate {{GUIDE_CONTACTS_WORKER}} s limit.</p>
           <dl>
-            <dt data-check="CalendarCreate">Calendar create</dt><dd>Creates a uniquely marked appointment in the monitoring mailbox and records its Graph item ID.</dd>
-            <dt data-check="Calendar">Calendar verify</dt><dd>Reads that appointment by ID and verifies its subject, transaction ID, free availability, disabled reminder and empty attendee list.</dd>
-            <dt data-check="CalendarDelete">Calendar delete</dt><dd>Deletes the appointment by its recorded ID and confirms that reading it returns HTTP 404.</dd>
-            <dt data-check="ContactCreate">Contact create</dt><dd>Creates a uniquely marked contact and records its Graph item ID.</dd>
-            <dt data-check="Contacts">Contact verify</dt><dd>Reads that contact by ID and verifies its display name, given name and run-specific surname.</dd>
-            <dt data-check="ContactDelete">Contact delete</dt><dd>Deletes the contact by its recorded ID and confirms that reading it returns HTTP 404.</dd>
+            <dt data-check="CalendarCreate">Calendar create</dt><dd>Requires HTTP 201 and a nonempty item ID when creating the uniquely marked appointment.</dd>
+            <dt data-check="Calendar">Calendar verify</dt><dd>Requires HTTP 200 and matching item ID, marker subject and transaction ID. The appointment must show free availability with its reminder off and zero attendees.</dd>
+            <dt data-check="CalendarDelete">Calendar delete</dt><dd>Deletes the appointment by the ID returned at creation, even if verification failed. Passing requires HTTP 204 on deletion followed by HTTP 404 when reading it.</dd>
+            <dt data-check="ContactCreate">Contact create</dt><dd>Requires HTTP 201 and a nonempty item ID when creating the uniquely marked contact.</dd>
+            <dt data-check="Contacts">Contact verify</dt><dd>Requires HTTP 200 and matching item ID, display name, given name and run-specific surname.</dd>
+            <dt data-check="ContactDelete">Contact delete</dt><dd>Deletes the contact by the ID returned at creation, even if verification failed. Passing requires HTTP 204 on deletion followed by HTTP 404 when reading it.</dd>
           </dl>
         </div>
         <div><h3>Exchange Online transport</h3>
+          <p>Transport checks share a {{GUIDE_TRANSPORT_WORKER}} s worker limit. The tenant-wide pending scan has a separate {{GUIDE_QUEUE_WORKER}} s limit.</p>
           <dl>
-            <dt data-check="TraceQuery">Message Trace API</dt><dd>Reads all trace pages for the displayed receipt interval and rechecks tracked pending deliveries when applicable. A complete interval can contain zero deliveries.</dd>
-            <dt data-check="TransportPending">Pending / long-pending recipient deliveries</dt><dd>Counts new pending messages and rechecks previously pending recipients. Fails if any observed pending recipient delivery has reached the configured age threshold.</dd>
-            <dt data-check="TransportDelivery">Delivery failure rate</dt><dd>Divides failed recipient deliveries by all recipient deliveries in the interval. Fails when both the configured minimum failed count and failure percentage are reached.</dd>
-            <dt data-check="TransportCoverage">Trace coverage</dt><dd>Confirms that every page for the reported interval was read. The displayed interval identifies the receipt times covered.</dd>
-            <dt data-check="TransportDetails">Connector / deferred details</dt><dd>Samples trace events for eligible recipients and counts deferrals and connector-related failure or deferral indications. A connector indication or failed detail request fails this check. Sampling is skipped when disabled, when no recipient deliveries qualify or when detail queries return no events.</dd>
-            <dt data-check="TenantQueueQuery">Tenant-wide pending message query</dt><dd>Counts distinct messages with at least one recipient reported pending across 90 UTC receipt dates. A complete scan can report zero. Incomplete scans show Unavailable. This reads message trace, which can lag the live connector queues.</dd>
+            <dt data-check="TraceQuery">Message Trace API</dt><dd>Requires complete trace data for the displayed receipt interval and successful rechecks of previously tracked pending deliveries when applicable. The arrival query has a limit of {{GUIDE_PAGES}} pages. A fully read empty interval passes.</dd>
+            <dt data-check="TransportPending">Pending / long-pending recipient deliveries</dt><dd>Fails when at least one observed pending recipient delivery has been pending for {{GUIDE_STUCK}} minutes or longer, measured from receipt to collection. This includes new and rechecked pending deliveries. Otherwise it passes.</dd>
+            <dt data-check="TransportDelivery">Delivery failure rate</dt><dd>The displayed interval fails when it contains at least {{GUIDE_FAILURE_COUNT}} failed recipient deliveries and the failure rate reaches at least {{GUIDE_FAILURE_RATE}}%. The rate is failed recipient deliveries divided by all recipient deliveries in that interval. A complete interval with zero deliveries passes.</dd>
+            <dt data-check="TransportCoverage">Trace coverage</dt><dd>Passes when all pages for the displayed interval have been read. If the query fails, this check is skipped. The covered interval can be shorter than the time since the previous poll after a coverage reset.</dd>
+            <dt data-check="TransportDetails">Connector / deferred details</dt><dd>Samples up to {{GUIDE_DETAILS}} eligible recipient deliveries. One sampled connector-related failure or deferral indication fails the check, as does an incomplete detail request. A sampled delivery taking {{GUIDE_LATE}} minutes or longer is counted as late for reporting. A late delivery or ordinary deferral alone does not fail the check. A zero sample limit, no eligible recipients or no returned detail events yields Skipped.</dd>
+            <dt data-check="TenantQueueQuery">Tenant-wide pending message query</dt><dd>Requires a complete scan across 90 UTC receipt dates, with a limit of {{GUIDE_PAGES}} pages per window and {{GUIDE_QUEUE_PAGES}} requests across nine windows. The count is distinct messages with at least one recipient reported pending. Zero and positive counts both pass. An incomplete scan shows Unavailable. Message trace can lag live queues.</dd>
           </dl>
         </div>
         <div><h3>Exchange Online quarantine</h3>
+          <p>The two quarantine checks share a {{GUIDE_QUARANTINE_WORKER}} s worker limit.</p>
           <dl>
-            <dt data-check="QuarantineQuery">Quarantine trace API</dt><dd>Reads all tenant message-trace pages for the latest complete receipt hour ending before or at the configured visibility grace cutoff.</dd>
-            <dt data-check="QuarantineDisposition">Quarantine / spam-filtered recipient deliveries</dt><dd>Counts recipient deliveries classified as quarantined or filtered as spam in that hour. A pass means the count succeeded, including when it is positive. The quarantine rate uses all recipient deliveries in the hour as its denominator. These are activity counts for the receipt hour. A current inventory of held messages and release requests is a separate measure.</dd>
+            <dt data-check="QuarantineQuery">Quarantine trace API</dt><dd>Requires all message-trace pages for one complete UTC receipt hour, up to {{GUIDE_PAGES}} pages. The hour ends at or before the run start minus the configured grace period of {{GUIDE_GRACE}} minutes. A complete empty hour passes.</dd>
+            <dt data-check="QuarantineDisposition">Quarantine / spam-filtered recipient deliveries</dt><dd>Passes when quarantined and spam-filtered recipient deliveries have been counted for that hour. Positive counts also pass because no alert threshold applies to quarantine volume or rate. Quarantine rate uses all recipient deliveries in that hour as its denominator. The count measures activity during the specified receipt hour.</dd>
           </dl>
         </div>
       </div>

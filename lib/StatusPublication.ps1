@@ -168,8 +168,44 @@ function Get-LifecycleDisplay([string[]]$Names) {
     }
     return ($sum.ToString('0.###',[Globalization.CultureInfo]::InvariantCulture) + ' s')
 }
+function Get-TestGuideFields([System.Collections.IDictionary]$RuntimeSettings,$RunSeconds,$StaleSeconds,$TraceEnabled) {
+    # The two configuration objects also hold credentials. Only the individual
+    # numeric fields selected here may be rendered into the public guide.
+    $trace=$RuntimeSettings.TraceSettings
+    $workers=$RuntimeSettings.WorkerLimits
+    $fields=@{
+        GUIDE_SMTP=$RuntimeSettings.SmtpTimeoutSeconds; GUIDE_REQUEST=$RuntimeSettings.RequestTimeoutSeconds
+        GUIDE_POLL=$RuntimeSettings.TimeoutSeconds; GUIDE_INTERVAL=$RuntimeSettings.PollIntervalSeconds
+        GUIDE_RUN=$RunSeconds; GUIDE_STALE=$StaleSeconds
+        GUIDE_SMTP_WORKER=$workers.SMTP; GUIDE_GRAPH_WORKER=$workers.GraphMail; GUIDE_IMAP_WORKER=$workers.IMAP
+        GUIDE_CLEANUP_WORKER=$workers.Cleanup; GUIDE_CALENDAR_WORKER=$workers.Calendar; GUIDE_CONTACTS_WORKER=$workers.Contacts
+        GUIDE_QUEUE_WORKER=$workers.TenantQueue; GUIDE_TRANSPORT_WORKER=$workers.Transport; GUIDE_QUARANTINE_WORKER=$workers.Quarantine
+        GUIDE_GRACE=$trace.VisibilityGraceMinutes; GUIDE_STUCK=$trace.StuckAfterMinutes; GUIDE_LATE=$trace.LateAfterMinutes
+        GUIDE_FAILURE_COUNT=$trace.FailureWarningMinCount; GUIDE_FAILURE_RATE=$trace.FailureRateWarningPercent
+        GUIDE_PAGES=$trace.MaxPages; GUIDE_DETAILS=$trace.MaxDetails
+    }
+    $missing=$false
+    foreach ($key in @($fields.Keys)) {
+        $value=$fields[$key]
+        if (($value -isnot [int] -and $value -isnot [long]) -or $value -lt 0) {
+            $fields[$key]='—'
+            $missing=$true
+        }
+    }
+    $fields.GUIDE_QUEUE_PAGES=if ($fields.GUIDE_PAGES -is [string]) { '—' } else { 8 + $fields.GUIDE_PAGES }
+    $fields.GUIDE_TOKEN=if ($fields.GUIDE_POLL -is [string] -or $fields.GUIDE_REQUEST -is [string]) { '—' }
+        else { [math]::Max(600, $fields.GUIDE_POLL + 2*$fields.GUIDE_REQUEST) }
+    $fields.GUIDE_ORIGINAL_ID=if ($RuntimeSettings.RequireInternetMessageId -isnot [bool]) { $missing=$true; 'unrecorded' }
+        elseif ($RuntimeSettings.RequireInternetMessageId) { 'required' } else { 'optional' }
+    $fields.GUIDE_CONTEXT=if ($missing) { 'Some settings are unavailable for this snapshot. A dash marks an unrecorded limit.' }
+        else { 'These values apply to this run. Earlier runs may have used different settings.' }
+    $fields.GUIDE_TRACE_STATE=if ($TraceEnabled -isnot [bool]) { 'The trace monitoring state was not recorded.' }
+        elseif ($TraceEnabled) { 'Tenant message tracing is enabled.' }
+        else { 'Tenant message tracing is disabled. Transport and quarantine measurements are unavailable for this run.' }
+    return $fields
+}
 function Publish-Status {
-    param([string]$TemplateRoot = $PSScriptRoot)
+    param([string]$TemplateRoot = $PSScriptRoot,[System.Collections.IDictionary]$RuntimeSettings)
     Set-ReportServiceSummaries $result
     $dashboard=Get-DashboardSettings $DashboardSettings
     $displayZone=Resolve-MonitorTimeZone $dashboard.TimeZone
@@ -244,6 +280,7 @@ function Publish-Status {
         STATUS_JSON_URL='status.json'; STATS_JSON_URL='stats.json'; FOOTER_TEXT=[Net.WebUtility]::HtmlEncode(('Refresh every {0} seconds. Times shown in {1}.' -f $dashboard.RefreshSeconds,$displayZone.Id))
     }
     $fields += Get-BrandingTemplateFields $DashboardSettings.Branding
+    $fields += Get-TestGuideFields $RuntimeSettings $dashboard.MaxRunSeconds $StaleAfterSeconds $result.TraceEnabled
     # Expand only the original template. Literal braces in a configured name remain text.
     $html = [regex]::Replace($html, '\{\{([A-Z][A-Z0-9_]*)\}\}', {
         param($match)
