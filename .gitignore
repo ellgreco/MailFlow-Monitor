@@ -6,3 +6,5 @@ status/
 *.pfx
 *.pem
 *.key
+dist/
+__pycache__/
