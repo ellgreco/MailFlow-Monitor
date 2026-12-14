@@ -17,11 +17,11 @@
     <article class="test-guide" id="test-help" tabindex="-1" aria-labelledby="test-help-title">
       <div class="guide-heading"><h2 id="test-help-title">Test guide</h2><a id="help-return" href="#monitoring-history">Back to dashboard</a></div>
       <h3>How to read the dashboard</h3>
-      <p><strong>End-to-end status</strong> has two stages. The SMTP server must accept the probe, then both Graph and IMAP must verify that same message in the Inbox. If IMAP passes and Graph times out, IMAP has confirmed delivery. End-to-end status is Degraded because Graph verification is incomplete.</p>
-      <p><strong>Overall service status</strong> is Operational when all 12 Exchange Online mailbox checks pass. They cover Graph, IMAP, cleanup, calendar and contacts. Tenant transport and quarantine each have their own status. An incomplete trace query can make its group Unknown.</p>
-      <p><strong>Timing.</strong> Delivery to mailbox runs from the start of SMTP submission to the receipt timestamp on the Graph-verified message. Visible via Graph and Visible via IMAP run from the same start to the poll that verified it. Calendar and Contacts lifecycle times each sum three successful operations. All durations are in seconds. A dash means no measurement is available. Response-time averages and trends are informational. An increase alone does not change a check’s status.</p>
-      <p><strong>Outcomes.</strong> Passed means the check met its condition. Failed means an operation failed or an alert threshold was reached. Timeout means the check reached a deadline. Mismatch means an item was observed but failed verification. Skipped means the check did not run or had no applicable sample. History counts Failed, Timeout and Mismatch in the failed percentage and excludes skipped checks from the denominator.</p>
-      <p>The Failed tests tab lists failed, timed-out and mismatched checks from all retained runs, newest first. Dates and times use the configured time zone. Older records use the run completion time when the check time is unavailable.</p>
+      <p id="help-end-to-end"><strong>End-to-end status</strong> has two stages. The SMTP server must accept the probe, then both Graph and IMAP must verify that same message in the Inbox. If IMAP passes and Graph times out, IMAP has confirmed delivery. End-to-end status is Degraded because Graph verification is incomplete.</p>
+      <p id="help-services"><strong>Overall service status</strong> is Operational when all 12 Exchange Online mailbox checks pass. They cover Graph, IMAP, cleanup, calendar and contacts. Tenant transport and quarantine each have their own status. An incomplete trace query can make its group Unknown.</p>
+      <p id="help-timing"><strong>Timing.</strong> Delivery to mailbox runs from the start of SMTP submission to the receipt timestamp on the Graph-verified message. Visible via Graph and Visible via IMAP run from the same start to the poll that verified it. Calendar and Contacts lifecycle times each sum three successful operations. All durations are in seconds. A dash means no measurement is available. Response-time averages and trends are informational. An increase alone does not change a check’s status.</p>
+      <p id="help-outcomes"><strong>Outcomes.</strong> Passed means the check met its condition. Failed means an operation failed or an alert threshold was reached. Timeout means the check reached a deadline. Mismatch means an item was observed but failed verification. Skipped means the check did not run or had no applicable sample. History counts Failed, Timeout and Mismatch in the failed percentage and excludes skipped checks from the denominator.</p>
+      <p id="help-failure-history">The Failed tests tab lists failed, timed-out and mismatched checks from all retained runs, newest first. Dates and times use the configured time zone. Older records use the run completion time when the check time is unavailable.</p>
       <h3>Configured thresholds and time limits</h3>
       <p>{{GUIDE_CONTEXT}} {{GUIDE_TRACE_STATE}}</p>
       <p><strong>Mail verification.</strong> Graph and IMAP each poll for up to {{GUIDE_POLL}} s at a configured interval of {{GUIDE_INTERVAL}} s. The request timeout setting is {{GUIDE_REQUEST}} s. Graph also bounds each mailbox read by its remaining polling and worker time. Original SMTP Message-ID matching is {{GUIDE_ORIGINAL_ID}}. Both readers must agree on the received Message-ID when they verify the probe.</p>
@@ -33,9 +33,9 @@
             <dt data-check="SMTP">SMTP submission</dt><dd>Passes when the configured SMTP server accepts the uniquely marked message. SMTP submission has a {{GUIDE_SMTP}} s timeout.</dd>
             <dt data-check="GraphAuthentication">Graph authentication</dt><dd>Passes when the mailbox app obtains a Graph token with a reported lifetime of at least {{GUIDE_TOKEN}} s.</dd>
             <dt data-check="GraphMailAccess">Graph Inbox access</dt><dd>Requires HTTP 200 when reading the monitored Inbox message list. An empty list passes.</dd>
-            <dt data-check="GraphMail">Graph mail verification</dt><dd>Requires one message with the expected sender, recipient, exact subject, body and run ID. The original Message-ID rule above also applies. If no matching message appears before polling ends, this check times out.</dd>
+            <dt data-check="GraphMail">Graph mail verification</dt><dd>Requires one message with the expected sender, recipient, exact subject, body and run ID. Original SMTP Message-ID matching is {{GUIDE_ORIGINAL_ID}}. Both readers must agree on the received Message-ID. Polling allows up to {{GUIDE_POLL}} s at {{GUIDE_INTERVAL}} s intervals, within the {{GUIDE_GRAPH_WORKER}} s worker limit. If no matching message appears in time, this check times out.</dd>
             <dt data-check="IMAPAuthentication">IMAP authentication / Inbox</dt><dd>Requires OAuth authentication and a successful read-only Inbox open over IMAP. The app token must have a reported lifetime of at least {{GUIDE_TOKEN}} s.</dd>
-            <dt data-check="IMAPMail">IMAP mail visibility</dt><dd>Requires the exact probe subject and a nonempty Message-ID in the Inbox headers. The Message-ID rules above apply. If the probe never appears during polling, this check times out.</dd>
+            <dt data-check="IMAPMail">IMAP mail visibility</dt><dd>Requires the exact probe subject and a nonempty Message-ID in the Inbox headers. Original SMTP Message-ID matching is {{GUIDE_ORIGINAL_ID}}. Both readers must agree on the received Message-ID. Polling allows up to {{GUIDE_POLL}} s at {{GUIDE_INTERVAL}} s intervals, within the {{GUIDE_IMAP_WORKER}} s worker limit. If the probe never appears in time, this check times out.</dd>
             <dt data-check="MailCleanup">Graph mail cleanup</dt><dd>After both readers finish, re-reads the exact Graph item and checks its identity. Passing requires HTTP 204 on deletion followed by HTTP 404 when reading the item. Cleanup is skipped if SMTP submission or Graph verification did not pass.</dd>
           </dl>
         </div>
@@ -68,54 +68,93 @@
             <dt data-check="QuarantineDisposition">Quarantine / spam-filtered recipient deliveries</dt><dd>Passes when quarantined and spam-filtered recipient deliveries have been counted for that hour. Positive counts also pass because no alert threshold applies to quarantine volume or rate. Quarantine rate uses all recipient deliveries in that hour as its denominator. The count measures activity during the specified receipt hour.</dd>
           </dl>
         </div>
+        <div><h3>Performance measurements</h3>
+          <dl>
+            <dt>Delivery to mailbox</dt><dd id="help-metric-delivery">Seconds from the start of SMTP submission to the receipt timestamp on the Graph-verified message. A dash means Graph could not provide a verified receipt time.</dd>
+            <dt>Visible via Graph</dt><dd id="help-metric-graph">Seconds from the start of SMTP submission until Graph verifies the exact probe in the Inbox. This includes delivery, time before Graph can return it and the wait between polls.</dd>
+            <dt>Visible via IMAP</dt><dd id="help-metric-imap">Seconds from the start of SMTP submission until IMAP verifies the exact probe in the Inbox. This includes delivery, time before IMAP can return it and the wait between polls.</dd>
+            <dt>Calendar lifecycle</dt><dd id="help-metric-calendar">Sum of the create, verify and delete durations for the test appointment. All three checks must pass to show a measurement.</dd>
+            <dt>Contacts lifecycle</dt><dd id="help-metric-contacts">Sum of the create, verify and delete durations for the test contact. All three checks must pass to show a measurement.</dd>
+            <dt>30-day average and trend</dt><dd id="help-metric-average">The average uses successful measurements from the last 30 local calendar days in the retained history. The small graph shows daily averages. Missing measurements appear as gaps. These trends are informational.</dd>
+            <dt>Check duration</dt><dd id="help-duration">Elapsed seconds spent performing this check. A dash means no duration was recorded. Visibility measurements above also include the elapsed time since SMTP submission began.</dd>
+            <dt>Last completed check</dt><dd id="help-last-completed">Finish time of the latest monitoring run in the configured time zone. The individual checks may have completed earlier.</dd>
+            <dt>Last successful delivery run</dt><dd id="help-last-success">Finish time of the most recent run in which SMTP submission and both Graph and IMAP verification passed.</dd>
+            <dt>Monitoring schedule</dt><dd id="help-monitoring">The monitor follows the configured daily window. Outside that window, the dashboard shows last known results until monitoring resumes. During active monitoring, a completed result older than {{GUIDE_STALE}} s is stale.</dd>
+          </dl>
+        </div>
+        <div><h3>Tenant measurements</h3>
+          <dl>
+            <dt>New pending messages</dt><dd id="help-new-pending">Distinct messages received in the displayed interval that still have at least one recipient reported pending when collected.</dd>
+            <dt>Previously pending messages</dt><dd id="help-previous-pending">Previously observed pending messages that are still pending after rechecking. A message can have recipients in both the new and previously pending groups. The tenant-wide pending scan supplies the total.</dd>
+            <dt>Pending recipient deliveries</dt><dd id="help-pending-recipients">Recipient deliveries reported pending when the receipt interval was collected. One message addressed to several recipients can contribute several deliveries.</dd>
+            <dt>Quarantined deliveries</dt><dd id="help-quarantined">Recipient deliveries from the displayed receipt hour that message trace reports as quarantined. This measures activity for that hour. It has no failure threshold.</dd>
+            <dt>Quarantine rate</dt><dd id="help-quarantine-rate">Quarantined recipient deliveries divided by all recipient deliveries in the displayed receipt hour. A dash means the denominator is zero or unavailable. Changes are shown in percentage points.</dd>
+            <dt>Spam-filtered deliveries</dt><dd id="help-spam-filtered">Recipient deliveries from the displayed receipt hour that message trace reports as filtered as spam. This count has no failure threshold.</dd>
+            <dt>Trace interval</dt><dd id="help-trace-range">The displayed range is the receipt period covered by the query. Transport uses intervals between successful runs. Quarantine uses a complete receipt hour after the configured grace period. Times use the monitor's configured time zone.</dd>
+            <dt>Transport observations</dt><dd id="help-transport-facts">Recipient counts and pending ages come from the trace interval and rechecks. Deferred and connector counts come from the bounded detail sample. Counts are available only after the relevant query completes.</dd>
+          </dl>
+        </div>
+        <div><h3>History measurements</h3>
+          <dl>
+            <dt>Recorded runs and checks</dt><dd id="help-history-runs">Runs retained for the selected period and the checks recorded as Passed, Failed, Timeout or Mismatch. Skipped checks are counted separately.</dd>
+            <dt>Service group performance</dt><dd id="help-group-performance">Passed checks divided by executed checks in each group over the selected period. Failed, Timeout and Mismatch count as failures. Skipped checks are excluded.</dd>
+            <dt>Average response time</dt><dd id="help-response-history">Mean of successful measurements for each local calendar day. Use the legend to show or hide categories. Gaps indicate missing measurements.</dd>
+            <dt>Failed tests rate</dt><dd id="help-failure-rate">Failed, timed-out and mismatched checks divided by all executed checks. Includes transport and quarantine checks. The graph shows each day's rate and the heading shows the rate for the selected period. Skipped checks are excluded.</dd>
+            <dt>Transport per run</dt><dd id="help-transport-history">Highest measured count per local calendar day from the tenant pending scan and the intervals between transport runs. Legends identify message counts and recipient delivery counts.</dd>
+            <dt>Hourly quarantine and transport</dt><dd id="help-hourly-history">Highest complete hourly recipient delivery count per local calendar day. Each receipt hour contributes its latest complete collection. Earlier versions' hourly transport data is included when available.</dd>
+            <dt>Legacy synthetic probes</dt><dd id="help-legacy-history">Daily peaks from older checks that tracked the synthetic monitor messages. These measurements remain available for periods that contain them.</dd>
+            <dt>Run coverage</dt><dd id="help-coverage">Non-operational run counts use the respective recorded delivery and mailbox service statuses. Interrupted runs and skipped checks are counted separately. Missing scheduled runs use the current schedule from the first retained run, excluding off-hours.</dd>
+            <dt>Category statistics</dt><dd id="help-category-stats">Average duration and its measurement count, failure percentage, executed checks and skipped checks for the selected period. Each recorded check contributes once to the check totals.</dd>
+          </dl>
+        </div>
       </div>
     </article>
     {{PREVIEW_NOTICE}}
     <section class="summary-panel" id="summary-panel" data-state="{{OVERALL_CLASS}}" aria-label="Current status">
       <div class="summary status-indicators">
-        <div class="summary-cell" role="group" aria-labelledby="overall-label">
+        <div class="summary-cell" role="group" aria-labelledby="overall-label" data-help="end-to-end" tabindex="0">
           <h2 class="summary-label" id="overall-label">End-to-end status</h2>
           <p class="status-value"><span id="overall" class="{{OVERALL_CLASS}}">{{OVERALL_STATUS}}</span></p>
           <p class="summary-label">{{PASS_COUNT}} of {{TOTAL_COUNT}} stages passed · {{DELIVERY_VERIFICATION}}</p>
         </div>
-        <div class="summary-cell" role="group" aria-labelledby="exchange-label">
+        <div class="summary-cell" role="group" aria-labelledby="exchange-label" data-help="services" tabindex="0">
           <h2 class="summary-label" id="exchange-label">Overall service status</h2>
           <p class="status-value"><span id="exchange-status" class="{{EXCHANGE_CLASS}}">{{EXCHANGE_STATUS}}</span></p>
           <p class="summary-label">{{EXCHANGE_PASSED}} of {{EXCHANGE_TOTAL}} Exchange Online mailbox checks passed</p>
         </div>
       </div>
       <div class="summary summary-metadata">
-        <div class="summary-cell"><p class="summary-label">Last completed check</p><p class="stamp"><time id="checked" datetime="{{CHECKED_ISO}}" data-started="{{STARTED_ISO}}">{{CHECKED_DISPLAY}}</time></p></div>
-        <div class="summary-cell"><p class="summary-label">Last successful delivery run</p><p class="stamp">{{LAST_SUCCESS}}</p></div>
-        <div class="summary-cell"><p class="summary-label">Monitoring</p><p class="monitor-state" id="monitor-state">Checking schedule…</p><p id="freshness" data-max-age="{{STALE_SECONDS}}">Check the timestamp above to determine freshness.</p></div>
+        <div class="summary-cell" data-help="last-completed" tabindex="0"><p class="summary-label">Last completed check</p><p class="stamp"><time id="checked" datetime="{{CHECKED_ISO}}" data-started="{{STARTED_ISO}}">{{CHECKED_DISPLAY}}</time></p></div>
+        <div class="summary-cell" data-help="last-success" tabindex="0"><p class="summary-label">Last successful delivery run</p><p class="stamp">{{LAST_SUCCESS}}</p></div>
+        <div class="summary-cell" data-help="monitoring" tabindex="0"><p class="summary-label">Monitoring</p><p class="monitor-state" id="monitor-state">Checking schedule…</p><p id="freshness" data-max-age="{{STALE_SECONDS}}">Check the timestamp above to determine freshness.</p></div>
       </div>
       {{RUN_NOTICE}}
     </section>
     <section class="sk-stat-grid metrics" aria-label="Latest performance">
-      <div class="sk-stat sk-stat--carded metric" data-metric="delivery" role="group" aria-labelledby="metric-delivery">
+      <div class="sk-stat sk-stat--carded metric" data-metric="delivery" data-help="metric-delivery" tabindex="0" role="group" aria-labelledby="metric-delivery">
         <span class="sk-stat__label metric-label" id="metric-delivery">Delivery to mailbox</span>
         <strong class="sk-stat__value">{{DELIVERY}}</strong>
-        <div class="metric-history"><small class="metric-average">30-day avg: —</small><span class="spark" aria-hidden="true"></span></div>
+        <div class="metric-history"><small class="metric-average" data-help="metric-average" tabindex="0">30-day avg: —</small><span class="spark" aria-hidden="true"></span></div>
       </div>
-      <div class="sk-stat sk-stat--carded metric" data-metric="graph" role="group" aria-labelledby="metric-graph">
+      <div class="sk-stat sk-stat--carded metric" data-metric="graph" data-help="metric-graph" tabindex="0" role="group" aria-labelledby="metric-graph">
         <span class="sk-stat__label metric-label" id="metric-graph">Visible via Graph</span>
         <strong class="sk-stat__value">{{GRAPH_VISIBLE}}</strong>
-        <div class="metric-history"><small class="metric-average">30-day avg: —</small><span class="spark" aria-hidden="true"></span></div>
+        <div class="metric-history"><small class="metric-average" data-help="metric-average" tabindex="0">30-day avg: —</small><span class="spark" aria-hidden="true"></span></div>
       </div>
-      <div class="sk-stat sk-stat--carded metric" data-metric="imap" role="group" aria-labelledby="metric-imap">
+      <div class="sk-stat sk-stat--carded metric" data-metric="imap" data-help="metric-imap" tabindex="0" role="group" aria-labelledby="metric-imap">
         <span class="sk-stat__label metric-label" id="metric-imap">Visible via IMAP</span>
         <strong class="sk-stat__value">{{IMAP_VISIBLE}}</strong>
-        <div class="metric-history"><small class="metric-average">30-day avg: —</small><span class="spark" aria-hidden="true"></span></div>
+        <div class="metric-history"><small class="metric-average" data-help="metric-average" tabindex="0">30-day avg: —</small><span class="spark" aria-hidden="true"></span></div>
       </div>
-      <div class="sk-stat sk-stat--carded metric" data-metric="calendar" role="group" aria-labelledby="metric-calendar">
+      <div class="sk-stat sk-stat--carded metric" data-metric="calendar" data-help="metric-calendar" tabindex="0" role="group" aria-labelledby="metric-calendar">
         <span class="sk-stat__label metric-label" id="metric-calendar">Calendar lifecycle</span>
         <strong class="sk-stat__value">{{CALENDAR}}</strong>
-        <div class="metric-history"><small class="metric-average">30-day avg: —</small><span class="spark" aria-hidden="true"></span></div>
+        <div class="metric-history"><small class="metric-average" data-help="metric-average" tabindex="0">30-day avg: —</small><span class="spark" aria-hidden="true"></span></div>
       </div>
-      <div class="sk-stat sk-stat--carded metric" data-metric="contacts" role="group" aria-labelledby="metric-contacts">
+      <div class="sk-stat sk-stat--carded metric" data-metric="contacts" data-help="metric-contacts" tabindex="0" role="group" aria-labelledby="metric-contacts">
         <span class="sk-stat__label metric-label" id="metric-contacts">Contacts lifecycle</span>
         <strong class="sk-stat__value">{{CONTACTS}}</strong>
-        <div class="metric-history"><small class="metric-average">30-day avg: —</small><span class="spark" aria-hidden="true"></span></div>
+        <div class="metric-history"><small class="metric-average" data-help="metric-average" tabindex="0">30-day avg: —</small><span class="spark" aria-hidden="true"></span></div>
       </div>
     </section>
     <div class="dashboard-navigation">
@@ -128,33 +167,33 @@
       <a class="guide-link" href="#test-help" aria-label="Help with service checks and measurements">Help</a>
     </div>
     <section class="trends" id="monitoring-history" aria-labelledby="trends-title">
-      <div class="section-heading"><div><h2 id="trends-title">Monitoring history</h2><p class="history-note" id="history-note" role="status">Enable JavaScript to view monitoring history.</p></div><label class="range-label" for="range">Period <select class="sk-select" id="range" disabled><option value="7">Last 7 days</option><option value="14">Last 14 days</option><option value="30" selected>Last 30 days</option></select></label></div>
+      <div class="section-heading"><div><h2 id="trends-title">Monitoring history</h2><p class="history-note" id="history-note" role="status" data-help="history-runs" tabindex="0">Enable JavaScript to view monitoring history.</p></div><label class="range-label" for="range">Period <select class="sk-select" id="range" disabled><option value="7">Last 7 days</option><option value="14">Last 14 days</option><option value="30" selected>Last 30 days</option></select></label></div>
       <div class="trend-grid" id="trend-grid">
         <section class="sk-card sk-card--flat chart-panel" aria-labelledby="group-title">
-          <h3 class="sk-card__title" id="group-title">Service group performance</h3>
+          <h3 class="sk-card__title" id="group-title" data-help="group-performance" tabindex="0">Service group performance</h3>
           <p class="subtle">Share of executed checks that passed in each group.</p>
           <div id="group-performance" class="group-chart"></div>
         </section>
         <section class="sk-card sk-card--flat chart-panel" aria-labelledby="latency-title">
-          <h3 class="sk-card__title" id="latency-title">Average response time</h3>
+          <h3 class="sk-card__title" id="latency-title" data-help="response-history" tabindex="0">Average response time</h3>
           <p class="subtle">Daily mean of successful measurements, in seconds.</p>
           <div id="latency-chart" class="chart"></div>
           <div id="legend" class="legend" role="group" aria-label="Show or hide response time series"></div>
         </section>
         <section class="sk-card sk-card--flat chart-panel failure-panel" aria-labelledby="failure-title">
-          <div class="section-heading"><h3 class="sk-card__title" id="failure-title">Failed tests</h3><strong class="failure-total" id="failure-total" aria-label="Failure rate for selected period">—</strong></div>
+          <div class="section-heading"><h3 class="sk-card__title" id="failure-title" data-help="failure-rate" tabindex="0">Failed tests</h3><strong class="failure-total" id="failure-total" data-help="failure-rate" tabindex="0" aria-label="Failure rate for selected period">—</strong></div>
           <p class="subtle">Failure rate across all executed checks, including transport and quarantine.</p>
           <div id="failure-chart" class="chart"></div>
           <p class="chart-hint" id="failure-hint"></p>
         </section>
         <section class="sk-card sk-card--flat chart-panel" id="transport-history" aria-labelledby="transport-history-title">
-          <h3 class="sk-card__title" id="transport-history-title">Transport per run</h3>
+          <h3 class="sk-card__title" id="transport-history-title" data-help="transport-history" tabindex="0">Transport per run</h3>
           <p class="subtle">Daily peaks from the tenant pending scan and transport checks between runs.</p>
           <div id="transport-chart" class="chart"></div>
           <div id="transport-legend" class="legend" role="group" aria-label="Show or hide per-run transport series"></div>
         </section>
         <section class="sk-card sk-card--flat chart-panel" aria-labelledby="hourly-title">
-          <h3 class="sk-card__title" id="hourly-title">Hourly quarantine and transport</h3>
+          <h3 class="sk-card__title" id="hourly-title" data-help="hourly-history" tabindex="0">Hourly quarantine and transport</h3>
           <p class="subtle">Highest hourly recipient delivery counts each day. Includes historical hourly transport data when available.</p>
           <div id="hourly-chart" class="chart"></div>
           <div id="hourly-legend" class="legend" role="group" aria-label="Show or hide hourly quarantine and transport series"></div>
@@ -180,25 +219,25 @@
       <div class="trace-groups" id="transport-panel" hidden>
         <div class="sk-card sk-card--flat trace-group" id="transport-kpis">
           <h3 class="sk-card__title">Exchange Online transport</h3>
-          <div class="tenant-queue" id="tenant-queue" role="group" aria-labelledby="tenant-queue-label">
+          <div class="tenant-queue" id="tenant-queue" data-help="check-TenantQueueQuery" tabindex="0" role="group" aria-labelledby="tenant-queue-label">
             <h4 id="tenant-queue-label">Tenant pending messages</h4>
             <div class="queue-reading"><strong class="queue-count">—</strong><small class="trace-change"></small><span class="spark" aria-hidden="true"></span></div>
             <p class="queue-source chart-hint"></p>
           </div>
-          <p class="trace-window chart-hint"></p>
+          <p class="trace-window chart-hint" data-help="trace-range" tabindex="0"></p>
           <dl class="transport-metrics"></dl>
-          <p class="trace-facts chart-hint"></p>
+          <p class="trace-facts chart-hint" data-help="transport-facts" tabindex="0"></p>
         </div>
         <div class="sk-card sk-card--flat trace-group" id="quarantine-kpis">
           <h3 class="sk-card__title">Exchange Online quarantine</h3>
-          <p class="trace-window chart-hint"></p>
+          <p class="trace-window chart-hint" data-help="trace-range" tabindex="0"></p>
           <dl class="transport-metrics"></dl>
-          <p class="trace-facts chart-hint"></p>
+          <p class="trace-facts chart-hint" data-help="transport-facts" tabindex="0"></p>
         </div>
       </div>
     </section>
     <section class="failure-log" id="failed-tests" aria-labelledby="failure-log-title">
-      <h2 id="failure-log-title">Failed tests</h2>
+      <h2 id="failure-log-title" data-help="failure-history" tabindex="0">Failed tests</h2>
       <p class="subtle" id="failure-log-note" role="status">Enable JavaScript to view failed tests.</p>
       <div class="table-wrap" id="failure-log-table" hidden>
         <table aria-label="Failed test history">

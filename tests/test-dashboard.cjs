@@ -404,6 +404,14 @@ for (const file of ['lib/status-template.html','example-status.html']) {
   const guide = main.match(/<article\b[^>]*id="test-help"[^>]*>([\s\S]*?)<\/article>/)[1];
   const definitions = Array.from(guide.matchAll(/<dt data-check="(\w+)">([^<]+)<\/dt><dd>([^<]+)<\/dd>/g));
   assert.deepEqual(definitions.map(match => match[1]).sort(), [...keys].sort(), file + ': every check explained once');
+  const helpKeys = new Set([...Array.from(guide.matchAll(/id="help-([^"]+)"/g), match => match[1]), ...keys.map(key => 'check-' + key)]);
+  for (const match of main.matchAll(/data-help="([^"]+)"/g)) {
+    for (const key of match[1].split(/\s+/)) assert.ok(helpKeys.has(key), file + ': missing tooltip source ' + key);
+  }
+  for (const key of ['end-to-end','services','last-completed','last-success','monitoring', ...categories.slice(1,6).map(item => item.help)]) {
+    assert.ok(helpKeys.has(key), file + ': missing dashboard explanation ' + key);
+  }
+
   assert.match(guide, /id="help-return" href="#monitoring-history"/);
   const sections = Array.from(main.matchAll(/<section\b[^>]*>[\s\S]*?<\/section>/gi), entry => entry[0]);
   assert.match(sections[0], /^<section\b[^>]*\bid="summary-panel"/i, `${file}: overall status first`);

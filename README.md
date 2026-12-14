@@ -1,10 +1,12 @@
-# MailFlow Monitor 4.4.4
+# MailFlow Monitor 4.4.5
 
 MailFlow Monitor checks authenticated SMTP submission and Exchange Online mailbox services. Three optional PowerShell workers independently query tenant-wide pending messages, transport activity and quarantine activity using Microsoft Graph Message Trace. The status page is static HTML with embedded JavaScript. The page includes the sanitized run history. The browser calculates the historical statistics and renders the charts and paginates the failed-test history locally.
 
-[Open the interactive sample dashboard](example-status.html) · [Test guide](example-status.html#test-help) · [Desktop preview](screenshots/MailFlow-Monitor-v4.4.4-desktop.png) · [Mobile preview](screenshots/MailFlow-Monitor-v4.4.4-mobile.png). All sample measurements are synthetic.
+[Open the interactive sample dashboard](example-status.html) · [Test guide](example-status.html#test-help) · [Desktop preview](screenshots/MailFlow-Monitor-v4.4.5-desktop.png) · [Mobile preview](screenshots/MailFlow-Monitor-v4.4.5-mobile.png). All sample measurements are synthetic.
 
-## 1. Upgrade to 4.4.4
+## 1. Upgrade to 4.4.5
+
+**From 4.4.4.** Install the release scripts and complete `lib/` directory, then run the monitor to publish the dashboard help bubbles. Use your existing `config.ini` and retained reports. Update pinned inline script or style hashes for the new page when your web server uses them.
 
 **From 4.4.3.** Keep your deployed `config.ini`, scheduler and private `log/` directory. Install the release scripts and complete `lib/` directory. The next run rebuilds the history and the failed-check log from the retained reports. Update pinned dashboard script or style hashes after deployment if your web server uses them.
 
@@ -24,7 +26,7 @@ MailFlow Monitor checks authenticated SMTP submission and Exchange Online mailbo
 
 **From 4.2.1.** Install the release scripts and the complete `lib/` directory. Keep your existing `config.ini`, cron entries and `log/` directory. The first coordinated run applies the retention rules in section 9 to existing files. The next daily rotation archives the existing continuous log intact.
 
-**From 4.2.0.** Keep your private `config.ini` and `log/`. Install the release scripts and the complete `lib/` directory together. The next scheduled run rebuilds the live HTML with embedded history from your existing reports. Verify the footer reads **4.4.4** after reloading the page. If your web server uses script hashes, update the allowed dashboard script hash (section 9).
+**From 4.2.0.** Keep your private `config.ini` and `log/`. Install the release scripts and the complete `lib/` directory together. The next scheduled run rebuilds the live HTML with embedded history from your existing reports. Verify the footer reads **4.4.5** after reloading the page. If your web server uses script hashes, update the allowed dashboard script hash (section 9).
 
 **From 4.1.1.** Install the new application files, including the new `lib/sekura.css` stylesheet and the rest of `lib/`. Keep your private `config.ini` and `log/` directory. Your existing monitoring history and branding settings carry over to the next published dashboard.
 
@@ -411,7 +413,7 @@ Create a dedicated account and paths for a **new installation**. Use the existin
 sudo useradd --system --user-group --create-home --home-dir /var/lib/mailflow-monitor --shell /usr/sbin/nologin mailflow
 sudo install -d -o root -g mailflow -m 0750 /opt/mailflow-monitor
 mkdir -p ./mailflow-release
-unzip MailFlow-Monitor-v4.4.4.zip -d ./mailflow-release
+unzip MailFlow-Monitor-v4.4.5.zip -d ./mailflow-release
 sudo cp -a ./mailflow-release/. /opt/mailflow-monitor/
 sudo chown -R root:mailflow /opt/mailflow-monitor
 sudo chmod -R u=rwX,g=rX,o= /opt/mailflow-monitor
@@ -476,6 +478,10 @@ Select a tab with a click or tap. With keyboard focus on a tab, use Left or Righ
 | Hourly quarantine and transport | Highest complete hourly recipient delivery counts per local day for quarantine and historical hourly transport |
 
 Each transport graph has its own legend. If the selected period includes measurements from older synthetic probes, expand **Legacy synthetic probes** to see them separately.
+
+### Help bubbles
+
+Hover over a headline status, measurement, service check or chart label to read its explanation. Keyboard users can focus a help target. On touch screens, tap the target. Escape dismisses the bubble. Test explanations use the same text and effective thresholds as the Help guide. Failed-test history rows also expose the corresponding test explanation.
 
 ### Failed test history
 
@@ -613,7 +619,7 @@ foreach ($file in $files) {
 }
 ```
 
-Run `node tests/test-dashboard.cjs` on a development machine to verify aggregation, schedule boundaries and the graph order in both the published template and the synthetic example. It also verifies that the Help guide covers every published check and preserves tab navigation. The static dashboard has no Node.js dependency.
+Run `node tests/test-dashboard.cjs` on a development machine to verify aggregation, schedule boundaries and the graph order in both the published template and the synthetic example. It also verifies that the Help guide covers every published check, preserves tab navigation and supplies the dashboard help bubbles. The static dashboard has no Node.js dependency.
 
 The suite includes offline regression tests for end-to-end delivery, Exchange mailbox status, public history, worker deadlines, log retention, tenant pagination, trend calculations and Message Trace diagnostics. `Test-GraphMailPolling.ps1` exercises candidate verification, HTTP cancellation, timeouts and throttling. `Test-ServiceStatus.ps1` covers the independent delivery and mailbox outcomes, including runs with trace failures.
 

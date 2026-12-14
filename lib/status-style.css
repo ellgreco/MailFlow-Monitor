@@ -241,3 +241,28 @@ th:last-child, td:last-child, .history-details td:not(:first-child), .history-de
   .chart .point { stroke: CanvasText; }
 }
 @media print { .group-actions { display: none; } }
+
+[data-help] { cursor: help; }
+button[data-help], summary[data-help] { cursor: pointer; }
+.help-bubble {
+  position: fixed;
+  z-index: var(--sk-z-tooltip);
+  inline-size: min(27rem, calc(100vw - 24px));
+  max-block-size: calc(100vh - 24px);
+  overflow-y: auto;
+  padding: var(--sk-space-12) var(--sk-space-16);
+  border: 1px solid var(--sk-color-border-default);
+  border-radius: var(--sk-radius-md);
+  box-shadow: var(--sk-elevation-2);
+  color: var(--sk-color-text-primary);
+  background: var(--sk-color-surface-overlay);
+  font-size: var(--sk-font-size-body-sm);
+  font-weight: var(--sk-font-weight-regular);
+  line-height: 1.5;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+@media (forced-colors: active) {
+  .help-bubble { border-color: CanvasText; background: Canvas; color: CanvasText; }
+}
+@media print { .help-bubble { display: none; } }

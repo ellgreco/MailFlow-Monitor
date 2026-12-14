@@ -107,7 +107,7 @@ function Publish-MonitorAbort([string]$RunState,[int]$ExitCode,[string]$StartedU
         $checks[$name]=[ordered]@{Status='Skipped';DurationSeconds=$null;Detail='No complete result from interrupted worker.';CheckedUtc=$finished}
     }
     $reason = if ($RunState -eq 'TimedOut') { 'Execution deadline exceeded; worker forcibly terminated.' } else { 'Worker exited without a complete result.' }
-    $result = [ordered]@{ Version='4.4.3'; RunState=$RunState; TestId=$testId; StartedUtc=$StartedUtc; FinishedUtc=$finished; Status='Failed'; ExitCode=$ExitCode; LastSuccessfulUtc=$LastSuccess; Checks=$checks; Groups=@(Get-ServiceGroups); TenantId=[string]$Settings.TenantId; ClientId=[string]$Settings.ClientId; MailboxId=$Settings.MailboxId; ImapMailbox=$Settings.ImapMailbox; DeliverySeconds=$null; GraphVisibleSeconds=$null; ImapVisibleSeconds=$null; TraceEnabled=[bool]$Settings.TraceSettings.Enabled; Transport=$null; Quarantine=$null; TenantQueue=$null; Workers=@{}; Error=$reason }
+    $result = [ordered]@{ Version='4.4.5'; RunState=$RunState; TestId=$testId; StartedUtc=$StartedUtc; FinishedUtc=$finished; Status='Failed'; ExitCode=$ExitCode; LastSuccessfulUtc=$LastSuccess; Checks=$checks; Groups=@(Get-ServiceGroups); TenantId=[string]$Settings.TenantId; ClientId=[string]$Settings.ClientId; MailboxId=$Settings.MailboxId; ImapMailbox=$Settings.ImapMailbox; DeliverySeconds=$null; GraphVisibleSeconds=$null; ImapVisibleSeconds=$null; TraceEnabled=[bool]$Settings.TraceSettings.Enabled; Transport=$null; Quarantine=$null; TenantQueue=$null; Workers=@{}; Error=$reason }
     Set-ReportServiceSummaries $result
     $json = $result | ConvertTo-Json -Depth 10
     Write-Atomic (Join-Path $LogDirectory "$testId.json") $json

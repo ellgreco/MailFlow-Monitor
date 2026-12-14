@@ -117,7 +117,7 @@ function Get-GroupHtml($Group,[hashtable]$Labels) {
             $duration = if ($null -eq $check.DurationSeconds) {'&mdash;'} else { '{0:0.000} s' -f $check.DurationSeconds }
             $reason = Get-PublicTraceSkipReason $key
             $reasonHtml = if ($reason) { ' <small>' + [Net.WebUtility]::HtmlEncode($reason) + '</small>' } else { '' }
-            "<tr><th scope='row'>$($Labels[$key])</th><td><span class='pill $css'>$($check.Status)</span>$reasonHtml</td><td>$duration</td></tr>"
+            "<tr data-check='$key'><th scope='row'>$($Labels[$key])</th><td><span class='pill $css'>$($check.Status)</span>$reasonHtml</td><td>$duration</td></tr>"
         }
         "<div class='table-wrap'><table aria-label='$($Group.Label) checks'><thead><tr><th scope='col'>Service check</th><th scope='col'>Status</th><th scope='col'>Duration</th></tr></thead><tbody>$($table -join "`n")</tbody></table></div>"
     }

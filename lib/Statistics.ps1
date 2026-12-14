@@ -261,7 +261,7 @@ function Get-StatisticsHistory {
             # those compatible v3.8+ reports. Current reports additionally check IDs.
             if ($report.TenantId -and $CurrentReport.TenantId -and $report.TenantId -ne $CurrentReport.TenantId) { continue }
             if ($report.ClientId -and $CurrentReport.ClientId -and $report.ClientId -ne $CurrentReport.ClientId) { continue }
-            if ($source.File -and ([version]$report.Version -lt [version]'3.8' -or [version]$report.Version -gt [version]'4.4.4')) { continue }
+            if ($source.File -and ([version]$report.Version -lt [version]'3.8' -or [version]$report.Version -gt [version]'4.4.5')) { continue }
             $start=[datetimeoffset]::Parse((ConvertTo-UtcTimestamp $report.StartedUtc))
             $finish=[datetimeoffset]::Parse((ConvertTo-UtcTimestamp $report.FinishedUtc))
             if ($start -lt $cutoff -or $start -gt $Now.AddMinutes(1)) { continue }
