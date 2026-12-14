@@ -30,6 +30,8 @@ jobs:
       - name: Run offline regression suites
         shell: pwsh
         run: ./scripts/Test-Release.ps1
+      - name: Test release tooling
+        run: python -m unittest discover --start-directory tests --pattern test_release_tooling.py --verbose
       - name: Validate release package
         if: runner.os == 'Linux'
         run: python scripts/build-release.py --output-dir dist
@@ -50,9 +52,20 @@ jobs:
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
+          fetch-depth: 0
       - name: Build release archive
         run: python scripts/build-release.py --output-dir dist
+      - name: Verify reviewed historical packages
+        run: python .github/scripts/bootstrap_44.py prepare
+      - name: Resume reviewed empty draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python .github/scripts/bootstrap_44.py resume-latest
       - name: Publish if this version is new
         env:
           GH_TOKEN: ${{ github.token }}
         run: python scripts/publish-release.py --artifact-dir dist
+      - name: Publish reviewed historical releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python .github/scripts/bootstrap_44.py publish

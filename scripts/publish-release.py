@@ -31,15 +31,33 @@ def api(endpoint: str, *, missing_ok: bool = False):
     return json.loads(result.stdout)
 
 
+def find_release(endpoint: str, tag: str):
+    # The tag endpoint only returns published releases.
+    release = api(f"{endpoint}/releases/tags/{tag}", missing_ok=True)
+    if release is not None:
+        return release
+    page = 1
+    while True:
+        batch = api(f"{endpoint}/releases?per_page=100&page={page}")
+        if not isinstance(batch, list):
+            raise RuntimeError("GitHub returned an invalid release list.")
+        for release in batch:
+            if release.get("tag_name") == tag:
+                return release
+        if len(batch) < 100:
+            return None
+        page += 1
+
+
 def version_tuple(tag: str):
     value = tag.removeprefix("v")
     return tuple(map(int, value.split("."))) if VERSION_PATTERN.fullmatch(value) else None
 
 
-def publish(artifact_dir: Path) -> None:
-    version = (ROOT / "VERSION").read_text(encoding="utf-8").strip()
+def publish(artifact_dir: Path, *, version=None, commit=None, notes=None, make_latest=None) -> None:
+    version = version if version is not None else (ROOT / "VERSION").read_text(encoding="utf-8").strip()
     repository = os.environ.get("GITHUB_REPOSITORY", "")
-    commit = os.environ.get("GITHUB_SHA", "")
+    commit = commit if commit is not None else os.environ.get("GITHUB_SHA", "")
     if not VERSION_PATTERN.fullmatch(version):
         raise ValueError("VERSION must contain a numeric major.minor.patch version.")
     if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository):
@@ -51,7 +69,7 @@ def publish(artifact_dir: Path) -> None:
 
     tag = f"v{version}"
     endpoint = f"repos/{repository}"
-    release = api(f"{endpoint}/releases/tags/{tag}", missing_ok=True)
+    release = find_release(endpoint, tag)
     if release and not release["draft"]:
         print(f"{tag} is already published; leaving the release and its assets unchanged.")
         return
@@ -73,9 +91,10 @@ def publish(artifact_dir: Path) -> None:
 
     if not release:
         gh("release", "create", tag, "--repo", repository, "--target", commit,
-           "--title", f"MailFlow Monitor {version}", "--draft", "--generate-notes")
-        release = api(f"{endpoint}/releases/tags/{tag}")
-    if not release["draft"] or release["target_commitish"] != commit:
+           "--title", f"MailFlow Monitor {version}", "--draft",
+           *(["--notes-file", str(notes)] if notes is not None else ["--generate-notes"]))
+        release = find_release(endpoint, tag)
+    if release is None or not release["draft"] or release["target_commitish"] != commit:
         raise ValueError("Release state changed; refusing to alter its assets.")
 
     assets = {asset["name"]: asset for asset in release["assets"]}
@@ -94,7 +113,8 @@ def publish(artifact_dir: Path) -> None:
 
     latest = api(f"{endpoint}/releases/latest", missing_ok=True)
     latest_version = version_tuple(latest["tag_name"]) if latest else None
-    make_latest = latest_version is None or version_tuple(tag) >= latest_version
+    if make_latest is None:
+        make_latest = latest_version is None or version_tuple(tag) >= latest_version
     gh("release", "edit", tag, "--repo", repository, "--draft=false",
        f"--latest={'true' if make_latest else 'false'}")
     print(f"Published https://github.com/{repository}/releases/tag/{tag}")
