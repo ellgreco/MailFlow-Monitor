@@ -1,7 +1,7 @@
 #Requires -Version 7.2
 <#
 .SYNOPSIS
-  Run MailFlow Monitor 4.4.2 using a single INI configuration file.
+  Run MailFlow Monitor 4.4.4 using a single INI configuration file.
 .DESCRIPTION
   Config values and secrets are never echoed. ValidateOnly checks local configuration
   without authenticating, sending email or creating status files.
