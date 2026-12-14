@@ -5,10 +5,10 @@
   "StartedUtc": "2026-12-04T19:00:00Z",
   "Schedule": {
     "EndTime": "20:00",
-    "MaxRunSeconds": 540,
     "StartTime": "07:00",
-    "IntervalMinutes": 10,
-    "TimeZone": "Europe/Stockholm"
+    "MaxRunSeconds": 540,
+    "TimeZone": "Europe/Stockholm",
+    "IntervalMinutes": 10
   },
   "RefreshSeconds": 120,
   "StatisticsEnabled": true,
@@ -20,109 +20,109 @@
   "ImapVisibleSeconds": 10.782,
   "Checks": {
     "SMTP": {
-      "Status": "Passed",
+      "DurationSeconds": 0.326,
       "CheckedUtc": "2026-12-04T19:00:16Z",
-      "DurationSeconds": 0.326
+      "Status": "Passed"
     },
     "GraphAuthentication": {
-      "Status": "Passed",
+      "DurationSeconds": 0.181,
       "CheckedUtc": "2026-12-04T19:00:16Z",
-      "DurationSeconds": 0.181
+      "Status": "Passed"
     },
     "GraphMailAccess": {
-      "Status": "Passed",
+      "DurationSeconds": 0.084,
       "CheckedUtc": "2026-12-04T19:00:16Z",
-      "DurationSeconds": 0.084
+      "Status": "Passed"
     },
     "GraphMail": {
-      "Status": "Passed",
+      "DurationSeconds": 10.665,
       "CheckedUtc": "2026-12-04T19:00:16Z",
-      "DurationSeconds": 10.665
+      "Status": "Passed"
     },
     "IMAPAuthentication": {
-      "Status": "Passed",
+      "DurationSeconds": 0.877,
       "CheckedUtc": "2026-12-04T19:00:16Z",
-      "DurationSeconds": 0.877
+      "Status": "Passed"
     },
     "IMAPMail": {
-      "Status": "Passed",
+      "DurationSeconds": 10.782,
       "CheckedUtc": "2026-12-04T19:00:16Z",
-      "DurationSeconds": 10.782
+      "Status": "Passed"
     },
     "MailCleanup": {
-      "Status": "Passed",
+      "DurationSeconds": 0.309,
       "CheckedUtc": "2026-12-04T19:00:16Z",
-      "DurationSeconds": 0.309
+      "Status": "Passed"
     },
     "CalendarCreate": {
-      "Status": "Passed",
+      "DurationSeconds": 0.204,
       "CheckedUtc": "2026-12-04T19:00:16Z",
-      "DurationSeconds": 0.204
+      "Status": "Passed"
     },
     "Calendar": {
-      "Status": "Passed",
+      "DurationSeconds": 0.132,
       "CheckedUtc": "2026-12-04T19:00:16Z",
-      "DurationSeconds": 0.132
+      "Status": "Passed"
     },
     "CalendarDelete": {
-      "Status": "Passed",
+      "DurationSeconds": 0.251,
       "CheckedUtc": "2026-12-04T19:00:16Z",
-      "DurationSeconds": 0.251
+      "Status": "Passed"
     },
     "ContactCreate": {
-      "Status": "Passed",
+      "DurationSeconds": 0.178,
       "CheckedUtc": "2026-12-04T19:00:16Z",
-      "DurationSeconds": 0.178
+      "Status": "Passed"
     },
     "Contacts": {
-      "Status": "Passed",
+      "DurationSeconds": 0.121,
       "CheckedUtc": "2026-12-04T19:00:16Z",
-      "DurationSeconds": 0.121
+      "Status": "Passed"
     },
     "ContactDelete": {
-      "Status": "Failed",
+      "DurationSeconds": 0.226,
       "CheckedUtc": "2026-12-04T19:00:16Z",
-      "DurationSeconds": 0.226
+      "Status": "Failed"
     },
     "TraceQuery": {
-      "Status": "Passed",
+      "DurationSeconds": 0.832,
       "CheckedUtc": "2026-12-04T19:00:16Z",
-      "DurationSeconds": 0.832
+      "Status": "Passed"
     },
     "TransportPending": {
-      "Status": "Failed",
+      "DurationSeconds": null,
       "CheckedUtc": "2026-12-04T19:00:16Z",
-      "DurationSeconds": null
+      "Status": "Failed"
     },
     "TransportDelivery": {
-      "Status": "Passed",
+      "DurationSeconds": null,
       "CheckedUtc": "2026-12-04T19:00:16Z",
-      "DurationSeconds": null
+      "Status": "Passed"
     },
     "TransportCoverage": {
-      "Status": "Passed",
+      "DurationSeconds": null,
       "CheckedUtc": "2026-12-04T19:00:16Z",
-      "DurationSeconds": null
+      "Status": "Passed"
     },
     "TransportDetails": {
-      "Status": "Passed",
+      "DurationSeconds": 0.719,
       "CheckedUtc": "2026-12-04T19:00:16Z",
-      "DurationSeconds": 0.719
+      "Status": "Passed"
     },
     "QuarantineQuery": {
-      "Status": "Passed",
+      "DurationSeconds": 0.602,
       "CheckedUtc": "2026-12-04T19:00:16Z",
-      "DurationSeconds": 0.602
+      "Status": "Passed"
     },
     "QuarantineDisposition": {
-      "Status": "Passed",
+      "DurationSeconds": null,
       "CheckedUtc": "2026-12-04T19:00:16Z",
-      "DurationSeconds": null
+      "Status": "Passed"
     },
     "TenantQueueQuery": {
-      "Status": "Passed",
+      "DurationSeconds": 3.18,
       "CheckedUtc": "2026-12-04T19:00:16Z",
-      "DurationSeconds": 3.18
+      "Status": "Passed"
     }
   },
   "Groups": [
@@ -306,59 +306,59 @@
   },
   "TraceEnabled": true,
   "Workers": {
-    "TenantQueue": {
-      "DurationSeconds": 3.18,
-      "FinishedUtc": "2026-12-04T19:00:05Z",
-      "StartedUtc": "2026-12-04T19:00:00Z",
-      "State": "Completed"
-    },
     "Contacts": {
-      "DurationSeconds": 0.525,
-      "FinishedUtc": "2026-12-04T19:00:16Z",
       "StartedUtc": "2026-12-04T19:00:00Z",
-      "State": "Completed"
-    },
-    "Transport": {
-      "DurationSeconds": 2.2,
+      "State": "Completed",
       "FinishedUtc": "2026-12-04T19:00:16Z",
-      "StartedUtc": "2026-12-04T19:00:00Z",
-      "State": "Completed"
+      "DurationSeconds": 0.525
     },
     "Cleanup": {
-      "DurationSeconds": 0.309,
-      "FinishedUtc": "2026-12-04T19:00:16Z",
       "StartedUtc": "2026-12-04T19:00:00Z",
-      "State": "Completed"
-    },
-    "IMAP": {
-      "DurationSeconds": 10.782,
+      "State": "Completed",
       "FinishedUtc": "2026-12-04T19:00:16Z",
-      "StartedUtc": "2026-12-04T19:00:00Z",
-      "State": "Completed"
-    },
-    "Calendar": {
-      "DurationSeconds": 0.587,
-      "FinishedUtc": "2026-12-04T19:00:16Z",
-      "StartedUtc": "2026-12-04T19:00:00Z",
-      "State": "Completed"
+      "DurationSeconds": 0.309
     },
     "SMTP": {
-      "DurationSeconds": 0.326,
-      "FinishedUtc": "2026-12-04T19:00:16Z",
       "StartedUtc": "2026-12-04T19:00:00Z",
-      "State": "Completed"
+      "State": "Completed",
+      "FinishedUtc": "2026-12-04T19:00:16Z",
+      "DurationSeconds": 0.326
+    },
+    "Transport": {
+      "StartedUtc": "2026-12-04T19:00:00Z",
+      "State": "Completed",
+      "FinishedUtc": "2026-12-04T19:00:16Z",
+      "DurationSeconds": 2.2
+    },
+    "TenantQueue": {
+      "StartedUtc": "2026-12-04T19:00:00Z",
+      "State": "Completed",
+      "FinishedUtc": "2026-12-04T19:00:05Z",
+      "DurationSeconds": 3.18
     },
     "GraphMail": {
-      "DurationSeconds": 10.665,
-      "FinishedUtc": "2026-12-04T19:00:16Z",
       "StartedUtc": "2026-12-04T19:00:00Z",
-      "State": "Completed"
+      "State": "Completed",
+      "FinishedUtc": "2026-12-04T19:00:16Z",
+      "DurationSeconds": 10.665
     },
     "Quarantine": {
-      "DurationSeconds": 0.8,
-      "FinishedUtc": "2026-12-04T19:00:16Z",
       "StartedUtc": "2026-12-04T19:00:00Z",
-      "State": "Completed"
+      "State": "Completed",
+      "FinishedUtc": "2026-12-04T19:00:16Z",
+      "DurationSeconds": 0.8
+    },
+    "IMAP": {
+      "StartedUtc": "2026-12-04T19:00:00Z",
+      "State": "Completed",
+      "FinishedUtc": "2026-12-04T19:00:16Z",
+      "DurationSeconds": 10.782
+    },
+    "Calendar": {
+      "StartedUtc": "2026-12-04T19:00:00Z",
+      "State": "Completed",
+      "FinishedUtc": "2026-12-04T19:00:16Z",
+      "DurationSeconds": 0.587
     }
   },
   "TenantQueue": {
