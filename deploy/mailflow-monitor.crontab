@@ -1,0 +1,9 @@
+# Example USER crontab: sudo crontab -u mailflow -e
+# Copy the two jobs into the existing crontab, do not overwrite unrelated jobs.
+# Schedule uses the cron daemon's local timezone on Ubuntu/Debian cron.
+# Every day, 07:00 through 19:50, plus the final run at 20:00.
+# Main log: /opt/mailflow-monitor/log/MailFlow-Monitor.log
+# Direct pwsh invocation; no launcher needed. Adjust the binary path if necessary.
+# Private scheduler-error log captures errors; the engine manages publication modes.
+*/10 7-19 * * * /usr/bin/pwsh -NoLogo -NoProfile -NonInteractive -File /opt/mailflow-monitor/Test-MailServices.ps1 >/dev/null 2>>/opt/mailflow-monitor/log/cron-errors.log
+0 20 * * * /usr/bin/pwsh -NoLogo -NoProfile -NonInteractive -File /opt/mailflow-monitor/Test-MailServices.ps1 >/dev/null 2>>/opt/mailflow-monitor/log/cron-errors.log

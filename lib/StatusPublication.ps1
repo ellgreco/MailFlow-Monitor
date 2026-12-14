@@ -1,0 +1,256 @@
+. (Join-Path $PSScriptRoot 'Branding.ps1')
+. (Join-Path $PSScriptRoot 'Statistics.ps1')
+# Shared status publication; called by the worker and the watchdog.
+function Set-UnixOutputMode {
+    param(
+        [Parameter(Mandatory)][string]$Path,
+        [Parameter(Mandatory)][ValidateSet('0600','0644','0700','0755')][string]$Mode
+    )
+    if (-not ($IsLinux -or $IsMacOS)) { return }
+    # Use the system chmod rather than .NET UnixFileMode APIs unavailable in PS 7.2.
+    $chmod = Get-Command -Name chmod -CommandType Application -ErrorAction Stop | Select-Object -First 1
+    & $chmod.Source -- $Mode $Path
+    if ($LASTEXITCODE -ne 0) { throw 'Unable to set required Unix output permissions.' }
+}
+function Write-Atomic {
+    param([string]$Path,[string]$Content,[switch]$Public)
+    $temp = "$Path.$testId.tmp"
+    try {
+        [IO.File]::WriteAllText($temp,$Content,[Text.UTF8Encoding]::new($false))
+        # Set the mode on the replacement inode, not the previous destination.
+        # Only sanitized status files opt into public read access.
+        $mode = if ($Public) { '0644' } else { '0600' }
+        Set-UnixOutputMode -Path $temp -Mode $mode
+        [IO.File]::Move($temp,$Path,$true)
+    } finally { if ([IO.File]::Exists($temp)) { [IO.File]::Delete($temp) } }
+}
+function Initialize-OutputDirectories {
+    param([string]$PrivateDirectory,[string]$PublicDirectory)
+    if (-not [IO.Directory]::Exists($PrivateDirectory)) {
+        $null = New-Item -ItemType Directory -Path $PrivateDirectory -Force
+        Set-UnixOutputMode -Path $PrivateDirectory -Mode '0700'
+    }
+    if (-not [IO.Directory]::Exists($PublicDirectory)) {
+        $null = New-Item -ItemType Directory -Path $PublicDirectory -Force
+        # Open only the newly created publication directory. Existing directory
+        # permissions (including administrator-defined ACL/group policy) are kept.
+        Set-UnixOutputMode -Path $PublicDirectory -Mode '0755'
+    }
+}
+function New-ServiceGroup([string]$Name,[string]$Label,[string[]]$CheckNames,[object[]]$Children=@()) {
+    $summary = Get-CheckSummary $checks $CheckNames
+    if ($Name -in @('Transport','Quarantine')) {
+        $query = if ($Name -eq 'Transport') { 'TraceQuery' } else { 'QuarantineQuery' }
+        $snapshot = $result.$Name
+        $isTenant = $snapshot.Scope -eq 'Tenant'
+        if ($checks[$query].Status -ne 'Passed' -or ($isTenant -and -not (ConvertTo-PublicTraceSummary $snapshot).Complete)) {
+            $summary.Status = 'Unknown'
+        } elseif ($summary.Failed -gt 0) {
+            $summary.Status = 'Degraded'
+        } elseif ($isTenant) {
+            $unassessed = @($CheckNames | Where-Object {
+                $checks[$_].Status -ne 'Passed' -and -not (
+                    $checks[$_].Status -eq 'Skipped' -and ($_ -eq 'TransportDetails' -or $snapshot.Total -eq 0))
+            })
+            $summary.Status = if ($unassessed.Count) { 'Unknown' } else { 'Operational' }
+        } elseif ($null -ne $snapshot.Observed -and $snapshot.Observed -eq 0) {
+            $summary.Status = 'Operational'
+        }
+    }
+    $last=@($CheckNames | ForEach-Object { if ($checks[$_].CheckedUtc) { ConvertTo-UtcTimestamp $checks[$_].CheckedUtc } } | Sort-Object -Descending | Select-Object -First 1)
+    return [ordered]@{ LastCheckedUtc=$(if ($last.Count) {$last[0]}else{$null}); Id=$Name; Label=$Label; Status=$summary.Status; Passed=$summary.Passed; Failed=$summary.Failed; Skipped=$summary.Skipped; Total=$summary.Total; CheckNames=$CheckNames; Children=$Children }
+}
+function Get-ServiceGroups {
+    $graph = New-ServiceGroup 'GraphMail' 'Graph Mail' @('GraphAuthentication','GraphMailAccess','GraphMail','MailCleanup')
+    $imap = New-ServiceGroup 'Imap' 'IMAP' @('IMAPAuthentication','IMAPMail')
+    $calendar = New-ServiceGroup 'Calendar' 'Calendar' @('CalendarCreate','Calendar','CalendarDelete')
+    $contacts = New-ServiceGroup 'Contacts' 'Contacts' @('ContactCreate','Contacts','ContactDelete')
+    $children = @($graph,$imap,$calendar,$contacts)
+    $exoChecks = @($children | ForEach-Object { $_.CheckNames })
+    $groups = @(
+        (New-ServiceGroup 'LocalSMTP' 'Local SMTP server' @('SMTP'))
+        (New-ServiceGroup 'ExchangeOnline' 'Exchange Online mailbox services' $exoChecks $children)
+    )
+    if ($checks.Contains('TraceQuery')) {
+        $transportNames=@('TraceQuery','TransportPending','TransportDelivery','TransportCoverage','TransportDetails')
+        if ($checks.Contains('TenantQueueQuery')) { $transportNames += 'TenantQueueQuery' }
+        $groups += (New-ServiceGroup 'Transport' 'Exchange Online transport' $transportNames)
+        $groups += (New-ServiceGroup 'Quarantine' 'Exchange Online quarantine' @('QuarantineQuery','QuarantineDisposition'))
+    }
+    return $groups
+}
+function Get-PublicTraceSkipReason([string]$Name) {
+    if ($checks[$Name].Status -ne 'Skipped') { return }
+    if ($Name -in @('TransportPending','TransportDelivery','TransportCoverage','TransportDetails')) {
+        $snapshot = $result.Transport
+        $query = 'TraceQuery'
+    } elseif ($Name -eq 'QuarantineDisposition') {
+        $snapshot = $result.Quarantine
+        $query = 'QuarantineQuery'
+    } else { return }
+    if ($checks[$query].Status -ne 'Passed' -or -not $snapshot) { return 'Trace data unavailable.' }
+    if ($snapshot.Scope -eq 'Tenant') {
+        if (-not (ConvertTo-PublicTraceSummary $snapshot).Complete) { return 'Trace collection incomplete.' }
+        if ($Name -eq 'TransportDetails') {
+            switch -Exact ($checks[$Name].Detail) {
+                'Detail sampling disabled.' { return 'Detail sampling disabled.' }
+                'No eligible recipient deliveries for detail sampling.' { return 'No eligible recipient deliveries for detail sampling.' }
+                'Detail queries succeeded; no detail events available.' { return 'The detail query returned no events.' }
+            }
+        }
+        if ($snapshot.Total -eq 0) {
+            if ($snapshot.WindowKind -eq 'SinceLastRun') { return 'No recipient deliveries visible in this interval.' }
+            return 'No recipient deliveries in this hour.'
+        }
+        if ($Name -eq 'TransportDetails') { return 'No detail sample collected.' }
+    } elseif ($snapshot.AwaitingTrace -gt 0 -and $snapshot.Observed -eq 0) { return 'Awaiting a matching probe trace.' }
+    return 'No applicable observations.'
+}
+function Get-GroupHtml($Group,[hashtable]$Labels) {
+    $class = $Group.Status.ToLowerInvariant()
+    $open = if ($Group.Status -in @('Failed','Degraded','Unknown')) { ' open' } else { '' }
+    $content = if ($Group.Children.Count) {
+        ($Group.Children | ForEach-Object { Get-GroupHtml $_ $Labels }) -join "`n"
+    } else {
+        $table = foreach ($key in $Group.CheckNames) {
+            $check = $checks[$key]; $css = $check.Status.ToLowerInvariant() -replace '[^a-z]',''
+            $duration = if ($null -eq $check.DurationSeconds) {'&mdash;'} else { '{0:0.000} s' -f $check.DurationSeconds }
+            $reason = Get-PublicTraceSkipReason $key
+            $reasonHtml = if ($reason) { ' <small>' + [Net.WebUtility]::HtmlEncode($reason) + '</small>' } else { '' }
+            "<tr><th scope='row'>$($Labels[$key])</th><td><span class='pill $css'>$($check.Status)</span>$reasonHtml</td><td>$duration</td></tr>"
+        }
+        "<div class='table-wrap'><table aria-label='$($Group.Label) checks'><thead><tr><th scope='col'>Service check</th><th scope='col'>Status</th><th scope='col'>Duration</th></tr></thead><tbody>$($table -join "`n")</tbody></table></div>"
+    }
+    $checked = if ($Group.LastCheckedUtc) { '<p class="chart-hint">Last checked: ' + [Net.WebUtility]::HtmlEncode((Format-MonitorTime $Group.LastCheckedUtc $displayZone)) + '</p>' } else { '' }
+    $countText = if ($Group.Id -in @('Transport','Quarantine')) {
+        "$($Group.Passed) passed · $($Group.Failed) failed · $($Group.Skipped) skipped"
+    } else { "$($Group.Passed)/$($Group.Total) passed" }
+    return "<details class='service-group' data-group='$($Group.Id)' data-checked='$($Group.LastCheckedUtc)'$open><summary><span class='group-label'>$($Group.Label)</span><span class='group-count'>$countText</span><span class='pill group-status $class'>$($Group.Status)</span></summary><div class='group-content'>$checked$content</div></details>"
+}
+function ConvertTo-UtcTimestamp($Value) {
+    if ($null -eq $Value -or [string]::IsNullOrWhiteSpace([string]$Value)) { return $null }
+    if ($Value -is [datetimeoffset]) { return $Value.ToUniversalTime().ToString('o') }
+    if ($Value -is [datetime]) { return $Value.ToUniversalTime().ToString('o') }
+    return [datetimeoffset]::Parse([string]$Value,[Globalization.CultureInfo]::InvariantCulture,[Globalization.DateTimeStyles]::AssumeUniversal).ToUniversalTime().ToString('o')
+}
+function Get-PreviousServiceSuccess($Report) {
+    if ((Get-ReportHealth $Report).Status -eq 'Operational') {
+        return (ConvertTo-UtcTimestamp $Report.FinishedUtc)
+    }
+    return (ConvertTo-UtcTimestamp $Report.LastSuccessfulUtc)
+}
+function Set-ReportServiceSummaries($Report) {
+    if ($Report.RunState -ne 'Completed' -or $Report.Error -or $Report.ExitCode -in @(5,6)) {
+        $Report.EndToEnd = [ordered]@{ Status='Unknown'; Passed=0; Total=2; SMTP='Skipped'; Delivery='Skipped'; VerifiedBy=@() }
+        $count = @(Get-ExchangeServiceCheckNames).Count
+        $Report.ExchangeServices = [ordered]@{ Status='Unknown'; Passed=0; Failed=0; Skipped=$count; Total=$count }
+        return
+    }
+    $Report.EndToEnd = (Get-OverallServiceResult $Report.Checks).EndToEnd
+    $Report.ExchangeServices = Get-ExchangeServiceResult $Report.Checks
+    $Report.Status = $Report.EndToEnd.Status
+}
+function Format-MonitorTime($Value,$DisplayZone) {
+    if ([string]::IsNullOrWhiteSpace([string]$Value)) { return 'Never recorded' }
+    $instant = [datetimeoffset]::Parse((ConvertTo-UtcTimestamp $Value),[Globalization.CultureInfo]::InvariantCulture)
+    $local = [TimeZoneInfo]::ConvertTime($instant,$DisplayZone.Zone)
+    $suffix = if ($DisplayZone.Id -eq 'Europe/Stockholm') {
+        if ($DisplayZone.Zone.IsDaylightSavingTime($instant)) { 'CEST' } else { 'CET' }
+    } elseif ($local.Offset -eq [TimeSpan]::Zero) { 'UTC' }
+      else { 'UTC' + $local.ToString('zzz',[Globalization.CultureInfo]::InvariantCulture) }
+    return $local.ToString('yyyy-MM-dd HH:mm:ss',[Globalization.CultureInfo]::InvariantCulture) + ' ' + $suffix
+}
+function Get-LifecycleDisplay([string[]]$Names) {
+    $sum=0.0
+    foreach ($name in $Names) {
+        if ($checks[$name].Status -ne 'Passed' -or $null -eq $checks[$name].DurationSeconds) { return '&mdash;' }
+        $sum += [double]$checks[$name].DurationSeconds
+    }
+    return ($sum.ToString('0.###',[Globalization.CultureInfo]::InvariantCulture) + ' s')
+}
+function Publish-Status {
+    param([string]$TemplateRoot = $PSScriptRoot)
+    Set-ReportServiceSummaries $result
+    $dashboard=Get-DashboardSettings $DashboardSettings
+    $displayZone=Resolve-MonitorTimeZone $dashboard.TimeZone
+    $dashboard.TimeZone=$displayZone.Id
+    $history=Get-StatisticsHistory -Directory $LogDirectory -CurrentReport $result -Settings $dashboard
+    # Publish the same sanitized snapshot in both formats. Escape HTML delimiters
+    # because a script data block is parsed as raw text even for application/json.
+    $historyJson = $history | ConvertTo-Json -Depth 10 -Compress -EscapeHandling EscapeHtml
+    Write-Atomic (Join-Path $StatusDirectory 'stats.json') $historyJson -Public
+    # No addresses, identifiers, mailbox data, tokens, server names or raw exceptions in public output.
+    $rows = [ordered]@{}
+    foreach ($key in $checks.Keys) { $rows[$key] = @{ Status=$checks[$key].Status; DurationSeconds=$checks[$key].DurationSeconds; CheckedUtc=(ConvertTo-UtcTimestamp $checks[$key].CheckedUtc) } }
+    foreach ($name in @($rows.Keys)) {
+        $reason = Get-PublicTraceSkipReason $name
+        if ($reason) { $rows[$name].Reason = $reason }
+    }
+    $public = [ordered]@{ Status=$result.Status; RunState=$result.RunState; DisplayTimeZone=$displayZone.Id; StartedUtc=$result.StartedUtc; Schedule=@{StartTime=$dashboard.StartTime;EndTime=$dashboard.EndTime;IntervalMinutes=$dashboard.IntervalMinutes;TimeZone=$dashboard.TimeZone;MaxRunSeconds=$dashboard.MaxRunSeconds}; RefreshSeconds=$dashboard.RefreshSeconds; StatisticsEnabled=$dashboard.StatisticsEnabled; FinishedUtc=$result.FinishedUtc; LastSuccessfulUtc=$result.LastSuccessfulUtc; StaleAfterSeconds=$StaleAfterSeconds; DeliverySeconds=$result.DeliverySeconds; GraphVisibleSeconds=$result.GraphVisibleSeconds; ImapVisibleSeconds=$result.ImapVisibleSeconds; Checks=$rows; Groups=$result.Groups; Transport=(ConvertTo-PublicTraceSummary $result.Transport); Quarantine=(ConvertTo-PublicTraceSummary $result.Quarantine); TraceEnabled=[bool]$result.TraceEnabled; Workers=@{} }
+    $public.TenantQueue=ConvertTo-PublicTenantQueue $result.TenantQueue $checks.TenantQueueQuery.Status
+    $public.EndToEnd = $result.EndToEnd
+    $public.ExchangeServices = $result.ExchangeServices
+    foreach ($role in @('SMTP','GraphMail','IMAP','Calendar','Contacts','Cleanup','Transport','TenantQueue','Quarantine')) {
+        if ($result.Workers -and $result.Workers[$role]) { $w=$result.Workers[$role]; $public.Workers[$role]=@{State=$w.State;StartedUtc=(ConvertTo-UtcTimestamp $w.StartedUtc);FinishedUtc=(ConvertTo-UtcTimestamp $w.FinishedUtc);DurationSeconds=(ConvertTo-StatNumber $w.DurationSeconds)} }
+    }
+    Write-Atomic (Join-Path $StatusDirectory 'status.json') ($public | ConvertTo-Json -Depth 10) -Public
+    $labels = @{ SMTP='SMTP submission'; GraphAuthentication='Graph authentication'; GraphMailAccess='Graph Inbox access'; GraphMail='Graph mail verification'; IMAPAuthentication='IMAP authentication / Inbox'; IMAPMail='IMAP mail visibility'; MailCleanup='Graph mail cleanup'; CalendarCreate='Calendar create'; Calendar='Calendar verify'; CalendarDelete='Calendar delete'; ContactCreate='Contact create'; Contacts='Contact verify'; ContactDelete='Contact delete'; TraceQuery='Message Trace API'; TenantQueueQuery='Tenant-wide pending message query'; TransportPending='Pending / long-pending recipient deliveries'; TransportDelivery='Delivery failure rate'; TransportCoverage='Trace coverage'; TransportDetails='Connector / deferred details'; QuarantineQuery='Quarantine trace API'; QuarantineDisposition='Quarantine / spam-filtered recipient deliveries' }
+    $groupsHtml = ($result.Groups | ForEach-Object { Get-GroupHtml $_ $labels }) -join "`n"
+    $last = Format-MonitorTime $result.LastSuccessfulUtc $displayZone
+    $checked = Format-MonitorTime $result.FinishedUtc $displayZone
+    $notice = switch ($result.RunState) {
+        'TimedOut' { '<p class="run-notice">Execution deadline exceeded. The interrupted run has no complete service results.</p>' }
+        'Aborted' { '<p class="run-notice">Monitoring stopped before a complete result was available.</p>' }
+        default { '' }
+    }
+    $delivery = if ($null -eq $result.DeliverySeconds) { '&mdash;' } else { "$($result.DeliverySeconds) s" }
+    $graph = if ($null -eq $result.GraphVisibleSeconds) { '&mdash;' } else { "$($result.GraphVisibleSeconds) s" }
+    $imap = if ($null -eq $result.ImapVisibleSeconds) { '&mdash;' } else { "$($result.ImapVisibleSeconds) s" }
+    $overallClass = $public.EndToEnd.Status.ToLowerInvariant()
+    $verification = if ($public.EndToEnd.Status -eq 'Unknown') { 'Delivery verification unavailable' }
+        elseif ($public.EndToEnd.SMTP -ne 'Passed') { 'SMTP submission unsuccessful' }
+        elseif ($public.EndToEnd.Delivery -eq 'Passed') { 'Verified by Graph and IMAP' }
+        elseif ($public.EndToEnd.VerifiedBy.Count -eq 1) { 'Verified by ' + $public.EndToEnd.VerifiedBy[0] + ' only' }
+        else { 'Delivery unverified' }
+    $style = @(
+        Get-Content -LiteralPath (Join-Path $TemplateRoot 'sekura.css') -Raw -ErrorAction Stop
+        Get-Content -LiteralPath (Join-Path $TemplateRoot 'status-style.css') -Raw -ErrorAction Stop
+    ) -join [Environment]::NewLine
+    $html = Get-Content -LiteralPath (Join-Path $TemplateRoot 'status-template.html') -Raw
+    # All public values are sanitized enums, numeric timings or timestamps. HTML-encode
+    # text/attribute values; only CSS, generated group markup and static HTML are raw.
+    $fields = @{
+        STYLE=$style; GROUPS=$groupsHtml; IS_PREVIEW='false'; PREVIEW_NOTICE=''
+        REFRESH_META=('<meta http-equiv="refresh" content="{0}">' -f $dashboard.RefreshSeconds)
+        SCRIPT=(Get-Content -LiteralPath (Join-Path $TemplateRoot 'status-script.js') -Raw)
+        SETTINGS_JSON=($dashboard | ConvertTo-Json -Compress -EscapeHandling EscapeHtml)
+        HISTORY_JSON=$historyJson; TRACE_LATEST_JSON=(@{Enabled=[bool]$result.TraceEnabled;Transport=$public.Transport;Quarantine=$public.Quarantine;TenantQueue=$public.TenantQueue} | ConvertTo-Json -Depth 5 -Compress)
+        STARTED_ISO=[Net.WebUtility]::HtmlEncode((ConvertTo-UtcTimestamp $result.StartedUtc))
+        CALENDAR=(Get-LifecycleDisplay @('CalendarCreate','Calendar','CalendarDelete'))
+        CONTACTS=(Get-LifecycleDisplay @('ContactCreate','Contacts','ContactDelete'))
+        SMTP_DURATION=(Get-LifecycleDisplay @('SMTP'))
+        RUN_NOTICE=$notice
+        OVERALL_CLASS=$overallClass; OVERALL_STATUS=$public.EndToEnd.Status
+        PASS_COUNT=[string]$public.EndToEnd.Passed; TOTAL_COUNT=[string]$public.EndToEnd.Total
+        DELIVERY_VERIFICATION=$verification; EXCHANGE_CLASS=$public.ExchangeServices.Status.ToLowerInvariant()
+        EXCHANGE_STATUS=$public.ExchangeServices.Status
+        EXCHANGE_PASSED=[string]$public.ExchangeServices.Passed; EXCHANGE_TOTAL=[string]$public.ExchangeServices.Total
+        CHECKED_ISO=[Net.WebUtility]::HtmlEncode((ConvertTo-UtcTimestamp $result.FinishedUtc))
+        TIME_ZONE=[Net.WebUtility]::HtmlEncode($displayZone.Id)
+        CHECKED_DISPLAY=[Net.WebUtility]::HtmlEncode($checked)
+        LAST_SUCCESS=[Net.WebUtility]::HtmlEncode($last)
+        STALE_SECONDS=[string]$StaleAfterSeconds; DELIVERY=$delivery; GRAPH_VISIBLE=$graph; IMAP_VISIBLE=$imap
+        VERSION=[Net.WebUtility]::HtmlEncode($result.Version)
+        STATUS_JSON_URL='status.json'; STATS_JSON_URL='stats.json'; FOOTER_TEXT=[Net.WebUtility]::HtmlEncode(('Refresh every {0} seconds. Times shown in {1}.' -f $dashboard.RefreshSeconds,$displayZone.Id))
+    }
+    $fields += Get-BrandingTemplateFields $DashboardSettings.Branding
+    # Expand only the original template. Literal braces in a configured name remain text.
+    $html = [regex]::Replace($html, '\{\{([A-Z][A-Z0-9_]*)\}\}', {
+        param($match)
+        $key = $match.Groups[1].Value
+        if (-not $fields.ContainsKey($key)) { throw "Unknown status template field: $key" }
+        return [string]$fields[$key]
+    })
+    Write-Atomic $HtmlOutputPath $html -Public
+}
+

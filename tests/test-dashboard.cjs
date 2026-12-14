@@ -1,0 +1,312 @@
+// Run with Node.js only for development tests; production needs no Node runtime.
+'use strict';
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const {tenantQueueReading,tenantQueueHistory,tenantQueueTrend,traceInterval,transportIntervals,intervalDailyPeaks,intervalMetric,intervalMetrics,tenantHour,tenantHours,tenantDailyPeaks,hourlyMetric,tenantMetrics,timestampMillis,localClock,formatTraceRange,shiftDay,scheduleState,historyFor,summarize,categories,keys,coreKeys,observationMax,traceSampleAverage}=require('../lib/status-script.js');
+const settings={StartTime:'07:00',EndTime:'20:00',IntervalMinutes:10,MaxRunSeconds:540};
+const at=s=>new Date(s);
+const state=(now,start,finish)=>scheduleState(at(now),start,finish,settings,900);
+const yesterday='2026-12-03T19:00:00Z',yesterdayFinish='2026-12-03T19:00:16Z';
+assert.equal(localClock(at('2026-12-04T06:00:00Z')).minute,420);
+assert.equal(localClock(at('2026-07-04T05:00:00Z')).minute,420);
+assert.equal(localClock(at('2026-10-25T01:30:00Z')).minute,150);
+assert.equal(localClock(at('2026-03-29T01:30:00Z')).minute,210);
+assert.equal(shiftDay('2026-03-29',-1),'2026-03-28');
+assert.equal(state('2026-12-04T05:59:00Z',yesterday,yesterdayFinish).state,'paused');
+assert.equal(state('2026-12-04T06:02:00Z',yesterday,yesterdayFinish).state,'waiting');
+assert.equal(state('2026-12-04T06:10:00Z',yesterday,yesterdayFinish).state,'stale');
+assert.equal(state('2026-12-04T06:10:00Z','2026-12-04T06:00:00Z','2026-12-04T06:00:16Z').state,'active');
+assert.equal(state('2026-12-04T19:02:00Z','2026-12-04T19:00:00Z','2026-12-04T19:00:16Z').state,'paused');
+assert.equal(state('2026-12-04T19:04:00Z','2026-12-04T18:50:00Z','2026-12-04T18:50:16Z').state,'active');
+assert.equal(state('2026-12-04T19:10:00Z',yesterday,yesterdayFinish).state,'paused');
+assert.match(state('2026-12-04T20:43:00Z',yesterday,yesterdayFinish).message,/tomorrow 07:00/);
+function run(start, overrides={}, extra={}) {
+  const checks=Object.fromEntries(coreKeys.map(k=>[k,{Status:'Passed',DurationSeconds:1}]));
+  for(const [k,s] of Object.entries(overrides))checks[k]={Status:s,DurationSeconds:s==='Passed'?1:null};
+  return {StartedUtc:start,FinishedUtc:new Date(Date.parse(start)+15000).toISOString(),Status:Object.keys(overrides).length?'Degraded':'Operational',EndToEndStatus:Object.keys(overrides).length?'Degraded':'Operational',ServiceStatus:Object.keys(overrides).length?'Degraded':'Operational',RunState:'Completed',Checks:checks,DeliverySeconds:2,GraphVisibleSeconds:3,ImapVisibleSeconds:4,...extra};
+}
+const a=run('2026-12-04T06:00:00Z');
+const b=run('2026-12-04T06:10:00Z',{IMAPMail:'Timeout',GraphMail:'Skipped',CalendarDelete:'Failed'},{DeliverySeconds:999,GraphVisibleSeconds:999,ImapVisibleSeconds:999});
+const abort=run('2026-12-04T06:30:00Z',Object.fromEntries(coreKeys.map(k=>[k,'Skipped'])),{Status:'Failed',EndToEndStatus:null,ServiceStatus:null,RunState:'TimedOut'});
+const older=run('2026-11-04T22:59:59Z');
+const future=run('2026-12-05T06:00:00Z');
+const data={Runs:[a,b,abort,older,future]};
+const result=historyFor(data,30,at('2026-12-04T06:40:00Z'),settings);
+assert.equal(result.runs,3);
+assert.equal(result.all.pass,23);
+assert.equal(result.all.fail,2);
+assert.equal(result.all.executed,25);
+assert.equal(result.all.skip,14);
+assert.equal(result.all.failureRate,8);
+assert.equal(result.interrupted,1);
+assert.deepEqual(result.endToEndRuns, {assessed:2, nonOperational:1});
+assert.deepEqual(result.serviceRuns, {assessed:2, nonOperational:1});
+assert.equal(result.categories.delivery.avg,2);
+assert.equal(result.categories.graph.avg,3);
+assert.equal(result.categories.imap.avg,4);
+assert.equal(result.categories.calendar.avg,3);
+assert.equal(result.categories.cleanup.avg,1);
+assert.equal(result.categories.imap.failureRate,25);
+// A known earlier run establishes coverage before the selected period.
+assert.equal(result.expected,29*79+4);
+const firstDay=historyFor({Runs:[a,b,abort]},30,at('2026-12-04T06:40:00Z'),settings);
+assert.equal(firstDay.expected,4);
+assert.equal(firstDay.observed,3);
+assert.equal(firstDay.missing,1);
+assert.equal(result.daily[0].all.failureRate,null);
+assert.equal(historyFor({Runs:[]},30,at('2026-12-04T20:43:00Z'),settings).all.failureRate,null);
+assert.equal(summarize([a,b],keys).executed,25);
+assert.equal(categories.length,9);
+const traced={...a,Checks:{...a.Checks,TraceQuery:{Status:'Passed',DurationSeconds:2},TransportDetails:{Status:'Passed',DurationSeconds:2},QuarantineQuery:{Status:'Passed',DurationSeconds:1}},Transport:{Pending:2,Stuck:1,TransportSamples:2,TransportSecondsSum:10},Quarantine:{Quarantined:1}};
+const later={...traced,StartedUtc:'2026-12-04T06:10:00Z',FinishedUtc:'2026-12-04T06:10:15Z',Transport:{...traced.Transport,Pending:3,TransportSamples:1,TransportSecondsSum:7}};
+const tr=historyFor({Runs:[traced,later]},30,at('2026-12-04T06:40:00Z'),{...settings,TraceEnabled:true});
+assert.equal(tr.daily.at(-1).observations.pending,3); // overlapping snapshots, not 5
+assert.equal(tr.daily.at(-1).observations.quarantine,1);
+assert.equal(tr.traceSample.avg,17/3);
+assert.equal(tr.groups.length,4);
+assert.equal(observationMax([a],{source:'Transport',field:'Pending'}),null);
+assert.equal(traceSampleAverage([a]).avg,null);
+
+// Zero is a reported count. Missing data and a failed trace query are not counts.
+const noTrace = {...traced, Checks: {...traced.Checks, TraceQuery: {Status:'Failed'}},
+  Transport: {Pending:99}, Quarantine: {Quarantined:0}};
+const gap = historyFor({Runs:[noTrace]}, 7, at('2026-12-04T06:40:00Z'), settings);
+assert.equal(gap.daily.length, 7);
+assert.equal(gap.daily.at(-1).observations.pending, null);
+assert.equal(gap.daily.at(-1).observations.quarantine, 0);
+assert.deepEqual(gap.endToEndRuns, {assessed:1, nonOperational:0});
+assert.deepEqual(gap.serviceRuns, {assessed:1, nonOperational:0});
+assert.equal(gap.all.fail, 1); // The failed trace query still counts in check statistics.
+assert.equal(gap.groups.at(-2).fail, 1);
+assert.equal(gap.groups.at(-1).pass, 1);
+assert.equal(gap.groups.at(-1).executed, 1);
+
+// Recollections can update a trace disposition in the same closed hourly window.
+const hour = 3600000;
+const firstHour = Date.parse('2026-12-03T22:00:00Z');
+const asOf = firstHour + 4 * hour;
+function snapshot(start, collected, counts) {
+  return {Scope:'Tenant', Complete:true, WindowStartUtc:new Date(start).toISOString(),
+    WindowEndUtc:new Date(start + hour).toISOString(), CollectedUtc:new Date(collected).toISOString(), ...counts};
+}
+const early = snapshot(firstHour, firstHour + hour, {Total:100, Failed:5, Pending:1});
+const revision = {...early, CollectedUtc:new Date(firstHour + hour + 60000).toISOString(), Failed:2};
+const nextHour = snapshot(firstHour + hour, firstHour + 2 * hour, {Total:50, Failed:2, Pending:0});
+const q0 = snapshot(firstHour, firstHour + hour, {Total:100, Quarantined:0});
+const q1 = snapshot(firstHour + hour, firstHour + 2 * hour, {Total:50, Quarantined:3});
+const attempted = {...nextHour, Complete:false, Failed:600};
+const observed = tenantHours([
+  {Transport:revision}, {Transport:early, Quarantine:q0}, {Transport:nextHour, Quarantine:q1},
+  {Transport:attempted}, {Transport:{Total:100,Failed:99}}, {Transport:{...early, Scope:'Probe'}},
+  {Transport:{...early, WindowEndUtc:new Date(asOf + hour).toISOString()}},
+], asOf);
+assert.equal(observed.Transport.size,2);
+assert.equal(observed.Transport.get(firstHour).snapshot.Failed,2);
+assert.equal(observed.Quarantine.size,2);
+assert.equal(tenantHour({...early, Complete:false}, asOf),null);
+assert.equal(tenantHour({...early, WindowStartUtc:'invalid'}, asOf),null);
+const rates = hourlyMetric(tenantMetrics.Transport[0], nextHour, firstHour + hour, observed.Transport);
+assert.equal(rates.value,4);
+assert.equal(rates.delta,2); // Percentage points, 4% minus 2%.
+assert.deepEqual(rates.trend.slice(-3),[null,2,4]);
+const quarantine = hourlyMetric(tenantMetrics.Quarantine[0], q1, firstHour + hour, observed.Quarantine);
+assert.equal(quarantine.delta,3); // A measured zero provides a valid comparison.
+const blankRate = hourlyMetric(tenantMetrics.Transport[0], {...nextHour, Total:0,Failed:0}, firstHour + hour, observed.Transport);
+assert.equal(blankRate.value,null);
+assert.equal(blankRate.delta,null);
+const gapTrend = hourlyMetric(tenantMetrics.Quarantine[0], q1, firstHour + 3*hour, observed.Quarantine);
+assert.equal(gapTrend.delta,null); // Never substitute a nonconsecutive observation.
+assert.deepEqual(gapTrend.trend.slice(-4),[0,3,undefined,3]);
+const peaks = tenantDailyPeaks(observed);
+assert.equal(peaks.get('2026-12-03').failed,2);
+assert.equal(peaks.get('2026-12-04').quarantine,3); // 23 UTC reporting hour belongs to the next Stockholm date.
+assert.equal(peaks.get('2026-12-04').pending,0);
+const absent = tenantHours([{Transport:{...nextHour, Complete:false},Quarantine:q1}], asOf);
+assert.equal(absent.Transport.size,0);
+assert.equal(tenantDailyPeaks(absent).get('2026-12-04').pending,undefined);
+assert.equal(tenantDailyPeaks(absent).get('2026-12-04').quarantine,3);
+assert.equal(observationMax([{...traced, Transport:nextHour}],{source:'Transport',field:'Pending'}),null);
+// The new transport cohort uses the exact adjacent poll boundaries. Hourly
+// quarantine, 4.3 transport and historical probe measurements remain distinct.
+const pollEnd = Date.parse('2026-12-04T09:40:02Z'), tenMinutes = 600000;
+const pollAsOf = pollEnd + tenMinutes * 6;
+function poll(start, end, fields={}) {
+  return {Scope:'Tenant',Complete:true,WindowKind:'SinceLastRun',BaselineKind:'PreviousSuccess',
+    WindowStartUtc:new Date(start).toISOString(),WindowEndUtc:new Date(end).toISOString(),
+    CollectedUtc:new Date(end+5000).toISOString(),Total:50,PendingMessages:1,Pending:2,Failed:2,Stuck:1,PreviousPendingAssessed:true,PreviouslyPendingMessages:1,PreviouslyPendingRecipients:2,ObservedPendingMessages:1,...fields};
+}
+const firstPoll = poll(pollEnd - 2*tenMinutes, pollEnd - tenMinutes, {BaselineKind:'FirstRun',PendingMessages:0,PreviousPendingAssessed:false,PreviouslyPendingMessages:0});
+const nextPoll = poll(pollEnd - tenMinutes, pollEnd, {PendingMessages:2,ObservedPendingMessages:2});
+const doublePoll = poll(pollEnd, pollEnd + 2*tenMinutes, {PendingMessages:15,Total:100,Failed:5,PreviouslyPendingMessages:0,PreviouslyPendingRecipients:0});
+const afterGap = poll(pollEnd + 3*tenMinutes, pollEnd + 4*tenMinutes);
+const inputs = [{Transport:nextPoll,Quarantine:q1},{Transport:early},{Transport:doublePoll},
+  {Transport:afterGap},{Transport:firstPoll},{Transport:{...nextPoll,Complete:false}},
+  {Transport:{...doublePoll,Failed:11},Checks:{TraceQuery:{Status:'Failed'}}},
+  {Transport:{...nextPoll,CollectedUtc:new Date(pollEnd + 1000).toISOString(),PendingMessages:99}}];
+const intervals = transportIntervals(inputs,pollAsOf);
+assert.equal(intervals.size,4);
+assert.equal(intervals.get(pollEnd).snapshot.PendingMessages,2);
+assert.equal(intervals.get(pollEnd+2*tenMinutes).snapshot.Failed,5);
+assert.equal(tenantHours(inputs,pollAsOf).Quarantine.size,1);
+assert.equal(tenantHours(inputs,pollAsOf).Transport.size,1);
+assert.equal(tenantHour(poll(firstHour,firstHour+hour),asOf),null); // Even an exactly hourly poll interval is separate.
+assert.equal(traceInterval(early,pollAsOf),null);
+for(const fields of [{Complete:false},{WindowEndUtc:nextPoll.WindowStartUtc},{BaselineKind:'unknown'},
+  {WindowStartUtc:'bad'},{CollectedUtc:nextPoll.WindowStartUtc}]) {
+  assert.equal(traceInterval({...nextPoll,...fields},pollAsOf),null);
+}
+const [newMetric,carryMetric,failureMetric] = intervalMetrics;
+const latestReading = intervalMetric(newMetric, intervals.get(pollEnd), intervals, 10);
+assert.equal(latestReading.value,2); // Unique pending messages and pending recipient deliveries are distinct.
+assert.equal(latestReading.delta,2);
+assert.deepEqual(latestReading.trend,[0,2]);
+// One earlier trace with two recipients remains pending at the next poll, then resolves.
+assert.equal(carryMetric.read(firstPoll),null);
+assert.equal(intervalMetric(carryMetric,intervals.get(pollEnd),intervals,10).value,1);
+assert.equal(nextPoll.PreviouslyPendingRecipients,2);
+assert.equal(intervalMetric(carryMetric,intervals.get(pollEnd),intervals,10).delta,null);
+assert.equal(intervalMetric(carryMetric,intervals.get(pollEnd+2*tenMinutes),intervals,10).value,0);
+assert.equal(intervalMetric(carryMetric,intervals.get(pollEnd+2*tenMinutes),intervals,10).delta,-1);
+const catchupReading = intervalMetric(newMetric,intervals.get(pollEnd+2*tenMinutes),intervals,10);
+assert.equal(catchupReading.delta,null); // Raw counts over 20 and 10 minutes have no displayed delta.
+assert.match(catchupReading.changeHint,/ifferent interval lengths/);
+assert.equal(catchupReading.trend.at(-2),null); // Sparkline distinguishes a missed run from zero.
+assert.equal(intervalMetric(failureMetric,intervals.get(pollEnd+2*tenMinutes),intervals,10).delta,1);
+assert.equal(intervalMetric(newMetric,intervals.get(pollEnd+4*tenMinutes),intervals,10).delta,null);
+const resetEntry = traceInterval({...nextPoll,BaselineKind:'CoverageReset',PreviousPendingAssessed:true},pollAsOf);
+assert.equal(intervalMetric(newMetric,resetEntry,intervals,10).delta,null);
+assert.equal(intervalMetric(carryMetric,resetEntry,intervals,10).value,1);
+assert.equal(intervalMetric(carryMetric,resetEntry,intervals,10).delta,null); // Fresh recheck, discontinuous receipt coverage.
+const empty = traceInterval({...nextPoll,Total:0,PendingMessages:0,Failed:0},pollAsOf);
+assert.equal(intervalMetric(newMetric,empty,intervals,10).value,0);
+assert.equal(intervalMetric(failureMetric,empty,intervals,10).value,null);
+const intervalPeaks = intervalDailyPeaks(intervals);
+assert.equal(intervalPeaks.get('2026-12-04').pending,15);
+assert.equal(intervalPeaks.get('2026-12-04').previousPending,1);
+const firstOnly = transportIntervals([{Transport:firstPoll}],pollAsOf);
+assert.equal(intervalDailyPeaks(firstOnly).get('2026-12-04').previousPending,undefined);
+assert.equal(intervalDailyPeaks(firstOnly).get('2026-12-04').stuck,undefined);
+assert.equal(intervalPeaks.get('2026-12-04').quarantine,undefined);
+const crossed = poll(Date.parse('2026-12-04T22:55Z'),Date.parse('2026-12-04T23:05Z'));
+const midnight = transportIntervals([{Transport:crossed}],Date.parse('2026-12-05T00:00Z'));
+assert.equal(intervalDailyPeaks(midnight).get('2026-12-05').pending,1);
+// The tenant total comes from its own complete 90-date scan, even when the incremental worker failed.
+function queue(end, count, recipients) {
+  const date = new Date(end);
+  date.setUTCHours(0,0,0,0);
+  date.setUTCDate(date.getUTCDate()-89);
+  return {Complete:true,WindowStartUtc:date.toISOString(),WindowEndUtc:new Date(end).toISOString(),
+    CollectedUtc:new Date(end+4000).toISOString(),PendingMessages:count,PendingRecipients:recipients};
+}
+const queueZero = queue(pollEnd-tenMinutes,0,0), queueOk = queue(pollEnd,14,18);
+const readQueue = tenantQueueReading(queueOk,pollAsOf);
+assert.equal(readQueue.count,14);
+assert.equal(tenantQueueReading(queueZero,pollAsOf).count,0);
+for (const q of [undefined, {...queueOk,Complete:false}, {...queueOk,PendingRecipients:3}, {...queueOk,WindowStartUtc:nextPoll.WindowStartUtc}]) {
+  assert.equal(tenantQueueReading(q,pollAsOf),null);
+}
+const queueRuns = [
+  run(queueZero.WindowEndUtc,{TenantQueueQuery:'Passed'},{TenantQueue:queueZero}),
+  run(nextPoll.WindowEndUtc,{TraceQuery:'Failed',TenantQueueQuery:'Passed'},{TenantQueue:queueOk}),
+  run(doublePoll.WindowEndUtc,{TenantQueueQuery:'Failed',TraceQuery:'Passed'},{TenantQueue:{...queueOk,PendingMessages:99},Transport:doublePoll}),
+];
+const queueSummary=historyFor({Runs:queueRuns},7,new Date(pollAsOf),settings);
+assert.equal(queueSummary.queues.get(pollEnd).count,14);
+assert.equal(queueSummary.queues.get(pollEnd+2*tenMinutes),null);
+assert.equal(queueSummary.intervals.size,1);
+assert.equal(queueSummary.daily.at(-1).intervalPeaks.tenantPending,14);
+assert.equal(queueSummary.daily.at(-1).intervalPeaks.pending,15);
+assert.equal(queueSummary.groups.at(-2).fail,2);
+assert.equal(tenantQueueTrend(readQueue,queueSummary.queues,10).delta,14);
+assert.deepEqual(tenantQueueTrend(readQueue,new Map(),10).trend,[14]);
+const afterFailed = tenantQueueReading(queue(pollEnd+3*tenMinutes,15,18),pollAsOf);
+assert.equal(tenantQueueTrend(afterFailed,queueSummary.queues,10).delta,null);
+assert.equal(tenantQueueTrend(afterFailed,queueSummary.queues,10).trend.at(-2),null);
+// Time zones apply to grouping, freshness, and coverage, including skipped/repeated wall slots at DST.
+const ny = {...settings,TimeZone:'America/New_York'};
+const nyFormatter = new Intl.DateTimeFormat('en-GB',{timeZone:ny.TimeZone,hour:'2-digit',minute:'2-digit',hourCycle:'h23',timeZoneName:'shortOffset'});
+const repeatedRange = formatTraceRange(nyFormatter, at('2026-11-01T05:30Z'), at('2026-11-01T06:30Z'));
+assert.equal(repeatedRange,nyFormatter.format(at('2026-11-01T05:30Z')) + ' – ' + nyFormatter.format(at('2026-11-01T06:30Z')));
+assert.equal(localClock(at('2026-03-08T06:59Z'),ny.TimeZone).minute,119);
+assert.equal(localClock(at('2026-03-08T07:00Z'),ny.TimeZone).minute,180);
+assert.equal(localClock(at('2026-11-01T05:30Z'),ny.TimeZone).minute,90);
+assert.equal(localClock(at('2026-11-01T06:30Z'),ny.TimeZone).minute,90);
+assert.equal(scheduleState(at('2026-12-04T11:57Z'),null,null,ny,900).state,'paused');
+assert.equal(scheduleState(at('2026-12-04T12:02Z'),null,null,ny,900).state,'waiting');
+const dayEdge = run('2026-12-04T01:00:00Z',{},{
+  Transport:poll(Date.parse('2026-12-04T00:50Z'),Date.parse('2026-12-04T01:00Z')),
+  Quarantine:snapshot(Date.parse('2026-12-03T23:00Z'),Date.parse('2026-12-04T00:09Z'),{Total:10,Quarantined:1})});
+const nyHistory = historyFor({Runs:[dayEdge]},7,at('2026-12-04T14:00Z'),ny);
+assert.equal(nyHistory.daily.at(-2).runs,1);
+assert.equal(nyHistory.daily.at(-2).intervalPeaks.pending,1);
+assert.equal(nyHistory.daily.at(-2).tenantPeaks.quarantine,1);
+assert.equal(historyFor({Runs:[dayEdge]},7,at('2026-12-04T14:00Z'),settings).daily.at(-1).runs,1);
+const dstSettings={...ny,StartTime:'01:00',EndTime:'03:00',IntervalMinutes:60};
+const spring = ['2026-03-08T06:00Z','2026-03-08T07:00Z'].map(s=>run(s));
+const fall = ['2026-11-01T05:00Z','2026-11-01T06:00Z','2026-11-01T07:00Z','2026-11-01T08:00Z'].map(s=>run(s));
+const sr=historyFor({Runs:spring},1,at('2026-03-08T08:00Z'),dstSettings);
+assert.equal(sr.expected,2); assert.equal(sr.observed,2);
+const fr=historyFor({Runs:fall},1,at('2026-11-01T09:00Z'),dstSettings);
+assert.equal(fr.expected,3); assert.equal(fr.observed,3); // One scheduled slot per local clock reading.
+// Stored status before v4.2.4 covered a different set of checks.
+const legacy = {...a, Status:'Degraded'};
+delete legacy.EndToEndStatus;
+delete legacy.ServiceStatus;
+const split = historyFor({Runs:[legacy, {...a,ServiceStatus:'Degraded'}]}, 7, at('2026-12-04T06:40:00Z'), settings);
+assert.deepEqual(split.endToEndRuns, {assessed:1, nonOperational:0});
+assert.deepEqual(split.serviceRuns, {assessed:1, nonOperational:1});
+assert.equal(split.all.pass,26);
+
+// Use the published snapshot to verify Windows/.NET timestamps and sparse history.
+assert.equal(timestampMillis('2026-12-04T06:00:00.1234567+00:00'), Date.parse('2026-12-04T06:00:00.123Z'));
+assert.ok(Number.isNaN(timestampMillis(null)));
+const generated = at('2026-12-04T17:00:00Z');
+const mixed = historyFor({Runs:[older, a, null, {...b, Checks:[]}, future]}, 7, generated, settings);
+assert.equal(mixed.runs, 1);
+assert.equal(mixed.validRuns, 2);
+assert.equal(mixed.invalidRuns, 3);
+const earlierOnly = historyFor({Runs:[older]}, 7, generated, settings);
+assert.equal(earlierOnly.runs, 0);
+assert.equal(earlierOnly.validRuns, 1);
+assert.equal(earlierOnly.invalidRuns, 0);
+
+const chartHeadings = ['Service group performance','Average response time','Failed tests','Transport history'];
+for (const file of ['lib/status-template.html','example-status.html']) {
+  const html = fs.readFileSync(path.join(__dirname, '..', file), 'utf8');
+  const snapshot = html.match(/<script type="application\/json" id="dashboard-history">([\s\S]*?)<\/script>/);
+  assert.ok(snapshot, `${file}: include a local history payload`);
+  if (file === 'example-status.html') {
+    const data = JSON.parse(snapshot[1]);
+    assert.equal(data.SchemaVersion, 1);
+    assert.ok(data.Enabled && data.Runs.length);
+    const date = new Date(timestampMillis(data.GeneratedUtc));
+    assert.ok(Number.isFinite(+date));
+    assert.ok(historyFor(data, 30, date, settings).runs > 0);
+  } else {
+    assert.equal(snapshot[1], '{{HISTORY_JSON}}');
+  }
+  const main = html.match(/<main\b[^>]*>([\s\S]*?)<\/main>/i)[1];
+  const sections = Array.from(main.matchAll(/<section\b[^>]*>[\s\S]*?<\/section>/gi), entry => entry[0]);
+  assert.match(sections[0], /^<section\b[^>]*\bid="summary-panel"/i, `${file}: overall status first`);
+  assert.doesNotMatch(main, /<h1\b/i, file + ': no repeated dashboard title in the main content');
+  if (file === 'example-status.html') {
+    assert.equal((html.match(/<h1\b/gi) || []).length, 1);
+    assert.match(html, /<header class="site-header">[\s\S]*?<h1\b[^>]*>[\s\S]*?<\/h1>[\s\S]*?<\/header>/);
+  }
+  const indicators = Array.from(sections[0].matchAll(/<h2\b[^>]*class="summary-label"[^>]*>([^<]+)<\/h2>/g), m => m[1]);
+  assert.deepEqual(indicators, ['End-to-end status', 'Overall service status'], `${file}: two distinct statuses must lead the summary`);
+  assert.deepEqual(Array.from(sections[1].matchAll(/data-metric="([^"]+)"/g), m => m[1]),
+    ['delivery','graph','imap','calendar','contacts'], `${file}: show all five KPIs immediately below status`);
+  const transportPanel = main.match(/<section\b[^>]*\bid="transport-panel"[^>]*>[\s\S]*?<\/section>/i);
+  assert.ok(transportPanel, `${file}: missing latest transport observations`);
+  assert.match(main.slice(0,transportPanel.index), /<section\b[^>]*aria-labelledby="trends-title"[\s\S]*<\/section>\s*$/i,
+    `${file}: monitoring history must precede Tenant mail flow`);
+  const followingMarkup = main.slice(transportPanel.index + transportPanel[0].length);
+  assert.match(followingMarkup, /^\s*<section\b[^>]*aria-labelledby="checks-title"/i,
+    `${file}: service checks must immediately follow Tenant mail flow`);
+  const cards = Array.from(main.matchAll(/<(?:article|div|section)\b[^>]*class="[^"]*\bchart-panel\b[^"]*"[^>]*>[\s\S]*?<h3[^>]*>([^<]+)<\/h3>/gi), m => m[1]);
+  assert.deepEqual(cards, chartHeadings, `${file}: graph order must hold in the document and on mobile`);
+  assert.doesNotMatch(main, /Daily data table|id="daily-(?:details|header|rows)"/i);
+}
+console.log('Dashboard arithmetic, dates, service groups, trace gaps, KPI order and graph layout checks passed.');

@@ -1,0 +1,391 @@
+{
+  "Status": "Operational",
+  "RunState": "Completed",
+  "DisplayTimeZone": "Europe/Stockholm",
+  "StartedUtc": "2026-12-04T19:00:00Z",
+  "Schedule": {
+    "TimeZone": "Europe/Stockholm",
+    "EndTime": "20:00",
+    "MaxRunSeconds": 540,
+    "StartTime": "07:00",
+    "IntervalMinutes": 10
+  },
+  "RefreshSeconds": 120,
+  "StatisticsEnabled": true,
+  "FinishedUtc": "2026-12-04T19:00:16Z",
+  "LastSuccessfulUtc": "2026-12-04T19:00:16Z",
+  "StaleAfterSeconds": 900,
+  "DeliverySeconds": 5.1,
+  "GraphVisibleSeconds": 10.665,
+  "ImapVisibleSeconds": 10.782,
+  "Checks": {
+    "SMTP": {
+      "DurationSeconds": 0.326,
+      "CheckedUtc": "2026-12-04T19:00:16Z",
+      "Status": "Passed"
+    },
+    "GraphAuthentication": {
+      "DurationSeconds": 0.181,
+      "CheckedUtc": "2026-12-04T19:00:16Z",
+      "Status": "Passed"
+    },
+    "GraphMailAccess": {
+      "DurationSeconds": 0.084,
+      "CheckedUtc": "2026-12-04T19:00:16Z",
+      "Status": "Passed"
+    },
+    "GraphMail": {
+      "DurationSeconds": 10.665,
+      "CheckedUtc": "2026-12-04T19:00:16Z",
+      "Status": "Passed"
+    },
+    "IMAPAuthentication": {
+      "DurationSeconds": 0.877,
+      "CheckedUtc": "2026-12-04T19:00:16Z",
+      "Status": "Passed"
+    },
+    "IMAPMail": {
+      "DurationSeconds": 10.782,
+      "CheckedUtc": "2026-12-04T19:00:16Z",
+      "Status": "Passed"
+    },
+    "MailCleanup": {
+      "DurationSeconds": 0.309,
+      "CheckedUtc": "2026-12-04T19:00:16Z",
+      "Status": "Passed"
+    },
+    "CalendarCreate": {
+      "DurationSeconds": 0.204,
+      "CheckedUtc": "2026-12-04T19:00:16Z",
+      "Status": "Passed"
+    },
+    "Calendar": {
+      "DurationSeconds": 0.132,
+      "CheckedUtc": "2026-12-04T19:00:16Z",
+      "Status": "Passed"
+    },
+    "CalendarDelete": {
+      "DurationSeconds": 0.251,
+      "CheckedUtc": "2026-12-04T19:00:16Z",
+      "Status": "Passed"
+    },
+    "ContactCreate": {
+      "DurationSeconds": 0.178,
+      "CheckedUtc": "2026-12-04T19:00:16Z",
+      "Status": "Passed"
+    },
+    "Contacts": {
+      "DurationSeconds": 0.121,
+      "CheckedUtc": "2026-12-04T19:00:16Z",
+      "Status": "Passed"
+    },
+    "ContactDelete": {
+      "DurationSeconds": 0.226,
+      "CheckedUtc": "2026-12-04T19:00:16Z",
+      "Status": "Failed"
+    },
+    "TraceQuery": {
+      "DurationSeconds": 0.832,
+      "CheckedUtc": "2026-12-04T19:00:16Z",
+      "Status": "Passed"
+    },
+    "TransportPending": {
+      "DurationSeconds": null,
+      "CheckedUtc": "2026-12-04T19:00:16Z",
+      "Status": "Failed"
+    },
+    "TransportDelivery": {
+      "DurationSeconds": null,
+      "CheckedUtc": "2026-12-04T19:00:16Z",
+      "Status": "Passed"
+    },
+    "TransportCoverage": {
+      "DurationSeconds": null,
+      "CheckedUtc": "2026-12-04T19:00:16Z",
+      "Status": "Passed"
+    },
+    "TransportDetails": {
+      "DurationSeconds": 0.719,
+      "CheckedUtc": "2026-12-04T19:00:16Z",
+      "Status": "Passed"
+    },
+    "QuarantineQuery": {
+      "DurationSeconds": 0.602,
+      "CheckedUtc": "2026-12-04T19:00:16Z",
+      "Status": "Passed"
+    },
+    "QuarantineDisposition": {
+      "DurationSeconds": null,
+      "CheckedUtc": "2026-12-04T19:00:16Z",
+      "Status": "Passed"
+    },
+    "TenantQueueQuery": {
+      "DurationSeconds": 3.18,
+      "CheckedUtc": "2026-12-04T19:00:16Z",
+      "Status": "Passed"
+    }
+  },
+  "Groups": [
+    {
+      "LastCheckedUtc": "2026-12-04T19:00:16Z",
+      "Id": "LocalSMTP",
+      "Label": "Local SMTP server",
+      "Status": "Operational",
+      "Passed": 1,
+      "Failed": 0,
+      "Skipped": 0,
+      "Total": 1,
+      "CheckNames": [
+        "SMTP"
+      ],
+      "Children": []
+    },
+    {
+      "LastCheckedUtc": "2026-12-04T19:00:16Z",
+      "Id": "ExchangeOnline",
+      "Label": "Exchange Online mailbox services",
+      "Status": "Degraded",
+      "Passed": 11,
+      "Failed": 1,
+      "Skipped": 0,
+      "Total": 12,
+      "CheckNames": [
+        "GraphAuthentication",
+        "GraphMailAccess",
+        "GraphMail",
+        "MailCleanup",
+        "IMAPAuthentication",
+        "IMAPMail",
+        "CalendarCreate",
+        "Calendar",
+        "CalendarDelete",
+        "ContactCreate",
+        "Contacts",
+        "ContactDelete"
+      ],
+      "Children": [
+        {
+          "LastCheckedUtc": "2026-12-04T19:00:16Z",
+          "Id": "GraphMail",
+          "Label": "Graph Mail",
+          "Status": "Operational",
+          "Passed": 4,
+          "Failed": 0,
+          "Skipped": 0,
+          "Total": 4,
+          "CheckNames": [
+            "GraphAuthentication",
+            "GraphMailAccess",
+            "GraphMail",
+            "MailCleanup"
+          ],
+          "Children": []
+        },
+        {
+          "LastCheckedUtc": "2026-12-04T19:00:16Z",
+          "Id": "Imap",
+          "Label": "IMAP",
+          "Status": "Operational",
+          "Passed": 2,
+          "Failed": 0,
+          "Skipped": 0,
+          "Total": 2,
+          "CheckNames": [
+            "IMAPAuthentication",
+            "IMAPMail"
+          ],
+          "Children": []
+        },
+        {
+          "LastCheckedUtc": "2026-12-04T19:00:16Z",
+          "Id": "Calendar",
+          "Label": "Calendar",
+          "Status": "Operational",
+          "Passed": 3,
+          "Failed": 0,
+          "Skipped": 0,
+          "Total": 3,
+          "CheckNames": [
+            "CalendarCreate",
+            "Calendar",
+            "CalendarDelete"
+          ],
+          "Children": []
+        },
+        {
+          "LastCheckedUtc": "2026-12-04T19:00:16Z",
+          "Id": "Contacts",
+          "Label": "Contacts",
+          "Status": "Degraded",
+          "Passed": 2,
+          "Failed": 1,
+          "Skipped": 0,
+          "Total": 3,
+          "CheckNames": [
+            "ContactCreate",
+            "Contacts",
+            "ContactDelete"
+          ],
+          "Children": []
+        }
+      ]
+    },
+    {
+      "LastCheckedUtc": "2026-12-04T19:00:16Z",
+      "Id": "Transport",
+      "Label": "Exchange Online transport",
+      "Status": "Degraded",
+      "Passed": 5,
+      "Failed": 1,
+      "Skipped": 0,
+      "Total": 6,
+      "CheckNames": [
+        "TraceQuery",
+        "TransportPending",
+        "TransportDelivery",
+        "TransportCoverage",
+        "TransportDetails",
+        "TenantQueueQuery"
+      ],
+      "Children": []
+    },
+    {
+      "LastCheckedUtc": "2026-12-04T19:00:16Z",
+      "Id": "Quarantine",
+      "Label": "Exchange Online quarantine",
+      "Status": "Operational",
+      "Passed": 2,
+      "Failed": 0,
+      "Skipped": 0,
+      "Total": 2,
+      "CheckNames": [
+        "QuarantineQuery",
+        "QuarantineDisposition"
+      ],
+      "Children": []
+    }
+  ],
+  "Transport": {
+    "Scope": "Tenant",
+    "Complete": true,
+    "WindowStartUtc": "2026-12-04T18:50:00Z",
+    "WindowEndUtc": "2026-12-04T19:00:00Z",
+    "CollectedUtc": "2026-12-04T19:00:04Z",
+    "WindowKind": "SinceLastRun",
+    "BaselineKind": "PreviousSuccess",
+    "PreviousPendingAssessed": true,
+    "Total": 62.0,
+    "Pending": 4.0,
+    "Stuck": 1.0,
+    "Failed": 1.0,
+    "Delivered": 55.0,
+    "OldestPendingSeconds": 2044.0,
+    "Deferred": 1.0,
+    "ConnectorErrors": 0.0,
+    "DetailsSampled": 5.0,
+    "DetailCandidates": 60.0,
+    "LateDelivered": 0.0,
+    "TransportSamples": 0.0,
+    "TransportSecondsSum": 0.0,
+    "StuckAfterMinutes": 30.0,
+    "PendingMessages": 3.0,
+    "PreviouslyPendingMessages": 6.0,
+    "PreviouslyPendingRecipients": 7.0,
+    "ObservedPendingMessages": 9.0,
+    "ObservedPendingRecipients": 11.0
+  },
+  "Quarantine": {
+    "Scope": "Tenant",
+    "Complete": true,
+    "WindowStartUtc": "2026-12-04T17:00:00Z",
+    "WindowEndUtc": "2026-12-04T18:00:00Z",
+    "CollectedUtc": "2026-12-04T19:00:00Z",
+    "Total": 405.0,
+    "Quarantined": 9.0,
+    "FilteredAsSpam": 2.0
+  },
+  "TraceEnabled": true,
+  "Workers": {
+    "TenantQueue": {
+      "FinishedUtc": "2026-12-04T19:00:05Z",
+      "State": "Completed",
+      "StartedUtc": "2026-12-04T19:00:00Z",
+      "DurationSeconds": 3.18
+    },
+    "Cleanup": {
+      "FinishedUtc": "2026-12-04T19:00:16Z",
+      "State": "Completed",
+      "StartedUtc": "2026-12-04T19:00:00Z",
+      "DurationSeconds": 0.309
+    },
+    "Calendar": {
+      "FinishedUtc": "2026-12-04T19:00:16Z",
+      "State": "Completed",
+      "StartedUtc": "2026-12-04T19:00:00Z",
+      "DurationSeconds": 0.587
+    },
+    "Quarantine": {
+      "FinishedUtc": "2026-12-04T19:00:16Z",
+      "State": "Completed",
+      "StartedUtc": "2026-12-04T19:00:00Z",
+      "DurationSeconds": 0.8
+    },
+    "Transport": {
+      "FinishedUtc": "2026-12-04T19:00:16Z",
+      "State": "Completed",
+      "StartedUtc": "2026-12-04T19:00:00Z",
+      "DurationSeconds": 2.2
+    },
+    "Contacts": {
+      "FinishedUtc": "2026-12-04T19:00:16Z",
+      "State": "Completed",
+      "StartedUtc": "2026-12-04T19:00:00Z",
+      "DurationSeconds": 0.525
+    },
+    "GraphMail": {
+      "FinishedUtc": "2026-12-04T19:00:16Z",
+      "State": "Completed",
+      "StartedUtc": "2026-12-04T19:00:00Z",
+      "DurationSeconds": 10.665
+    },
+    "IMAP": {
+      "FinishedUtc": "2026-12-04T19:00:16Z",
+      "State": "Completed",
+      "StartedUtc": "2026-12-04T19:00:00Z",
+      "DurationSeconds": 10.782
+    },
+    "SMTP": {
+      "FinishedUtc": "2026-12-04T19:00:16Z",
+      "State": "Completed",
+      "StartedUtc": "2026-12-04T19:00:00Z",
+      "DurationSeconds": 0.326
+    }
+  },
+  "TenantQueue": {
+    "Complete": true,
+    "WindowStartUtc": "2026-09-06T00:00:00Z",
+    "WindowEndUtc": "2026-12-04T19:00:00Z",
+    "CollectedUtc": "2026-12-04T19:00:05Z",
+    "PendingMessages": 14,
+    "PendingRecipients": 18
+  },
+  "EndToEnd": {
+    "Status": "Operational",
+    "Passed": 2,
+    "Total": 2,
+    "SMTP": "Passed",
+    "Delivery": "Passed",
+    "VerifiedBy": [
+      "Graph",
+      "IMAP"
+    ]
+  },
+  "ExchangeServices": {
+    "Status": "Degraded",
+    "Passed": 11,
+    "Failed": 1,
+    "Skipped": 0,
+    "Total": 12
+  },
+  "Example": true
+}
