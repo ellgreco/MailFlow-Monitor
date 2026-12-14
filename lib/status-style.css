@@ -70,7 +70,21 @@ a, summary { color: var(--color-tertiary); text-underline-offset: .2em; }
 .monitor-state.stale { color: var(--sk-color-status-warning-text); }
 .run-notice { margin-block-start: var(--sk-space-8); color: var(--sk-color-status-danger-text); font-size: var(--sk-font-size-body-sm); }
 
-.dashboard-tabs { display: flex; align-items: stretch; margin-block-start: var(--sk-space-12); border-block-end: 1px solid var(--sk-color-border-default); }
+.dashboard-navigation { display: flex; align-items: stretch; justify-content: space-between; margin-block-start: var(--sk-space-12); border-block-end: 1px solid var(--sk-color-border-default); }
+.dashboard-tabs { display: flex; flex: 1; min-inline-size: 0; align-items: stretch; }
+.guide-link { display: inline-flex; align-items: center; margin-inline-start: auto; padding: var(--sk-space-8); font-size: var(--sk-font-size-body-sm); }
+.test-guide { display: none; }
+.test-guide:target { display: block; }
+.test-guide:target ~ * { display: none !important; }
+.guide-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--sk-space-8); margin-block-end: var(--sk-space-16); }
+.test-guide h3 { margin: 0; font-size: var(--sk-font-size-heading-sm); }
+.test-guide p, .test-guide dd { font-size: var(--sk-font-size-body-sm); line-height: 1.5; }
+.test-guide p { max-inline-size: 85ch; margin-block-start: var(--sk-space-8); }
+.guide-groups { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 25rem), 1fr)); align-items: start; gap: var(--sk-space-20) var(--sk-space-32); margin-block-start: var(--sk-space-20); }
+.guide-groups > div { border-block-start: 1px solid var(--sk-color-border-default); padding-block-start: var(--sk-space-12); }
+.guide-groups dl, .guide-groups dd { margin: 0; }
+.guide-groups dt { margin-block-start: var(--sk-space-12); font-weight: var(--sk-font-weight-semibold); }
+.guide-groups dd { margin-block-start: var(--sk-space-2); color: var(--sk-color-text-secondary); }
 .dashboard-tabs button { border: 0; border-block-end: 3px solid transparent; padding: var(--sk-space-8) var(--sk-space-12); background: transparent; color: var(--sk-color-text-secondary); font-size: var(--sk-font-size-body-sm); }
 .dashboard-tabs button:hover { background: var(--sk-color-surface-hover); color: var(--sk-color-text-primary); }
 .dashboard-tabs button[aria-selected="true"] { color: var(--color-primary); border-block-end-color: currentColor; font-weight: var(--sk-font-weight-semibold); }

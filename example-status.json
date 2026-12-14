@@ -4,11 +4,11 @@
   "DisplayTimeZone": "Europe/Stockholm",
   "StartedUtc": "2026-12-04T19:00:00Z",
   "Schedule": {
-    "IntervalMinutes": 10,
+    "EndTime": "20:00",
     "MaxRunSeconds": 540,
-    "TimeZone": "Europe/Stockholm",
     "StartTime": "07:00",
-    "EndTime": "20:00"
+    "IntervalMinutes": 10,
+    "TimeZone": "Europe/Stockholm"
   },
   "RefreshSeconds": 120,
   "StatisticsEnabled": true,
@@ -306,59 +306,59 @@
   },
   "TraceEnabled": true,
   "Workers": {
-    "Calendar": {
-      "State": "Completed",
-      "StartedUtc": "2026-12-04T19:00:00Z",
-      "DurationSeconds": 0.587,
-      "FinishedUtc": "2026-12-04T19:00:16Z"
-    },
-    "Cleanup": {
-      "State": "Completed",
-      "StartedUtc": "2026-12-04T19:00:00Z",
-      "DurationSeconds": 0.309,
-      "FinishedUtc": "2026-12-04T19:00:16Z"
-    },
-    "Quarantine": {
-      "State": "Completed",
-      "StartedUtc": "2026-12-04T19:00:00Z",
-      "DurationSeconds": 0.8,
-      "FinishedUtc": "2026-12-04T19:00:16Z"
-    },
-    "SMTP": {
-      "State": "Completed",
-      "StartedUtc": "2026-12-04T19:00:00Z",
-      "DurationSeconds": 0.326,
-      "FinishedUtc": "2026-12-04T19:00:16Z"
-    },
     "TenantQueue": {
-      "State": "Completed",
-      "StartedUtc": "2026-12-04T19:00:00Z",
       "DurationSeconds": 3.18,
-      "FinishedUtc": "2026-12-04T19:00:05Z"
-    },
-    "GraphMail": {
-      "State": "Completed",
+      "FinishedUtc": "2026-12-04T19:00:05Z",
       "StartedUtc": "2026-12-04T19:00:00Z",
-      "DurationSeconds": 10.665,
-      "FinishedUtc": "2026-12-04T19:00:16Z"
-    },
-    "IMAP": {
-      "State": "Completed",
-      "StartedUtc": "2026-12-04T19:00:00Z",
-      "DurationSeconds": 10.782,
-      "FinishedUtc": "2026-12-04T19:00:16Z"
+      "State": "Completed"
     },
     "Contacts": {
-      "State": "Completed",
-      "StartedUtc": "2026-12-04T19:00:00Z",
       "DurationSeconds": 0.525,
-      "FinishedUtc": "2026-12-04T19:00:16Z"
+      "FinishedUtc": "2026-12-04T19:00:16Z",
+      "StartedUtc": "2026-12-04T19:00:00Z",
+      "State": "Completed"
     },
     "Transport": {
-      "State": "Completed",
-      "StartedUtc": "2026-12-04T19:00:00Z",
       "DurationSeconds": 2.2,
-      "FinishedUtc": "2026-12-04T19:00:16Z"
+      "FinishedUtc": "2026-12-04T19:00:16Z",
+      "StartedUtc": "2026-12-04T19:00:00Z",
+      "State": "Completed"
+    },
+    "Cleanup": {
+      "DurationSeconds": 0.309,
+      "FinishedUtc": "2026-12-04T19:00:16Z",
+      "StartedUtc": "2026-12-04T19:00:00Z",
+      "State": "Completed"
+    },
+    "IMAP": {
+      "DurationSeconds": 10.782,
+      "FinishedUtc": "2026-12-04T19:00:16Z",
+      "StartedUtc": "2026-12-04T19:00:00Z",
+      "State": "Completed"
+    },
+    "Calendar": {
+      "DurationSeconds": 0.587,
+      "FinishedUtc": "2026-12-04T19:00:16Z",
+      "StartedUtc": "2026-12-04T19:00:00Z",
+      "State": "Completed"
+    },
+    "SMTP": {
+      "DurationSeconds": 0.326,
+      "FinishedUtc": "2026-12-04T19:00:16Z",
+      "StartedUtc": "2026-12-04T19:00:00Z",
+      "State": "Completed"
+    },
+    "GraphMail": {
+      "DurationSeconds": 10.665,
+      "FinishedUtc": "2026-12-04T19:00:16Z",
+      "StartedUtc": "2026-12-04T19:00:00Z",
+      "State": "Completed"
+    },
+    "Quarantine": {
+      "DurationSeconds": 0.8,
+      "FinishedUtc": "2026-12-04T19:00:16Z",
+      "StartedUtc": "2026-12-04T19:00:00Z",
+      "State": "Completed"
     }
   },
   "TenantQueue": {

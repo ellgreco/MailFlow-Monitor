@@ -1,10 +1,12 @@
-# MailFlow Monitor 4.4.1
+# MailFlow Monitor 4.4.2
 
 MailFlow Monitor checks authenticated SMTP submission and Exchange Online mailbox services. Three optional PowerShell workers independently query tenant-wide pending messages, transport activity and quarantine activity using Microsoft Graph Message Trace. The status page is static HTML with embedded JavaScript. The page includes the sanitized run history. The browser calculates the historical statistics and renders all four charts locally.
 
-[Open the interactive sample dashboard](example-status.html) · [Desktop preview](screenshots/MailFlow-Monitor-v4.4.1-desktop.png) · [Mobile preview](screenshots/MailFlow-Monitor-v4.4.1-mobile.png). All sample measurements are synthetic.
+[Open the interactive sample dashboard](example-status.html) · [Test guide](example-status.html#test-help) · [Desktop preview](screenshots/MailFlow-Monitor-v4.4.2-desktop.png) · [Mobile preview](screenshots/MailFlow-Monitor-v4.4.2-mobile.png). All sample measurements are synthetic.
 
-## 1. Upgrade to 4.4.1
+## 1. Upgrade to 4.4.2
+
+**From 4.4.1.** Keep your deployed `config.ini`, scheduler and private `log/` directory. Replace the application scripts and the complete `lib/` directory together. The next run publishes the dashboard Help link. If your web server pins the hash of the inline script or style, update the affected hashes when deploying the new page.
 
 **From 4.4.0.** Keep your deployed `config.ini`, private `log/` directory and cron entries. Install the release scripts and complete `lib/` directory together. The next publication adds the dashboard tabs. The tenant queue scan uses the existing trace credentials and configured timeouts. If your web server pins the dashboard script hash, update it using section 9.
 
@@ -18,7 +20,7 @@ MailFlow Monitor checks authenticated SMTP submission and Exchange Online mailbo
 
 **From 4.2.1.** Install the release scripts and the complete `lib/` directory. Keep your existing `config.ini`, cron entries and `log/` directory. The first coordinated run applies the retention rules in section 9 to existing files. The next daily rotation archives the existing continuous log intact.
 
-**From 4.2.0.** Keep your private `config.ini` and `log/`. Install the release scripts and the complete `lib/` directory together. The next scheduled run rebuilds the live HTML with embedded history from your existing reports. Verify the footer reads **4.4.1** after reloading the page. If your web server uses script hashes, update the allowed dashboard script hash (section 9).
+**From 4.2.0.** Keep your private `config.ini` and `log/`. Install the release scripts and the complete `lib/` directory together. The next scheduled run rebuilds the live HTML with embedded history from your existing reports. Verify the footer reads **4.4.2** after reloading the page. If your web server uses script hashes, update the allowed dashboard script hash (section 9).
 
 **From 4.1.1.** Install the new application files, including the new `lib/sekura.css` stylesheet and the rest of `lib/`. Keep your private `config.ini` and `log/` directory. Your existing monitoring history and branding settings carry over to the next published dashboard.
 
@@ -235,6 +237,29 @@ Select-String -LiteralPath ./log/MailFlow-Monitor.log -Pattern 'TenantQueue' |
 
 `[Monitoring] RequestTimeoutSeconds` limits an individual HTTP request. `[Workers] TenantQueueMaxSeconds` includes process startup, authentication, paging and result processing. The queue worker reserves five seconds to save its result before the earlier of its own deadline and the coordinator deadline. Any incomplete scan displays **Unavailable**. A count of **0** means all windows and pages completed and no messages were pending in the trace.
 
+### Diagnose a GraphMail timeout after Inbox access passes
+
+`GraphAuthentication` records token acquisition. `GraphMailAccess` checks whether Graph can read the Inbox message list. `GraphMail` looks for this run’s exact subject and then reads the candidate by ID to verify its fields. A passing IMAP check confirms the message reached the monitored Inbox. End-to-end delivery requires both readers. Cleanup requires Graph verification to identify the item for deletion.
+
+Version 4.4.2 checks the 50 most recent Inbox entries using only IDs and subjects. If the probe is still unverified and the Inbox may extend beyond that page, it also queries by exact subject. Only matching candidates get a full read. The worker bounds each HTTP request, including the response body, by the smaller of the configured request timeout and the time left. Polling uses the earlier of `[Monitoring] TimeoutSeconds` and the worker deadline, with five seconds reserved before forced termination to save the checkpoint.
+
+The coordinator appends a worker’s log entries together when collecting its result, so lines from different workers can appear out of timestamp order. To inspect one completed run, substitute its ID for the placeholder.
+
+```powershell
+$runId = '<run GUID>'
+Select-String -LiteralPath ./log/MailFlow-Monitor.log -SimpleMatch "[$runId]" |
+    ForEach-Object { $_.Line } |
+    Where-Object { $_ -match 'GraphMail|"Service":"Graph"|MailCleanup' }
+```
+
+| Private diagnostic | Interpretation |
+|---|---|
+| `RecentInbox / SearchResult` | Shows the attempt, rows examined, count of exact-subject candidates, and whether older entries may exist. Repeated successful polls with zero candidates mean Graph did not return a match in those polls. |
+| `SubjectFilter / SearchResult` | Shows how many candidate IDs the exact-subject query returned. |
+| `ReadCandidate / VerificationMismatch` | A candidate was read. The field flags identify which identity or content checks failed. |
+| `RequestTimeout` | The named HTTP operation exceeded its remaining time. `Limit` identifies the request timeout, polling window or worker budget. |
+| `PollingEnded` | Shows how many attempts ran and which deadline bounded polling. A hard termination by the coordinator instead appears as `Terminating timed-out GraphMail worker`. |
+
 ## 6. Configuration reference
 
 Use `config.example.ini` as the full commented schema. Every setting is case-insensitive, one `key=value` per line; sections/keys must not be duplicated, comments on their own lines, no surrounding quotes. Passwords and secrets preserve text after the first `=`. Relative paths resolve from the config file directory. Protect the file as plaintext credential material.
@@ -382,7 +407,7 @@ Create a dedicated account and paths for a **new installation**. Use the existin
 sudo useradd --system --user-group --create-home --home-dir /var/lib/mailflow-monitor --shell /usr/sbin/nologin mailflow
 sudo install -d -o root -g mailflow -m 0750 /opt/mailflow-monitor
 mkdir -p ./mailflow-release
-unzip MailFlow-Monitor-v4.4.1.zip -d ./mailflow-release
+unzip MailFlow-Monitor-v4.4.2.zip -d ./mailflow-release
 sudo cp -a ./mailflow-release/. /opt/mailflow-monitor/
 sudo chown -R root:mailflow /opt/mailflow-monitor
 sudo chmod -R u=rwX,g=rX,o= /opt/mailflow-monitor
@@ -434,7 +459,7 @@ Check the system/cron timezone (`timedatectl`) and use `Europe/Stockholm` if app
 
 The dashboard uses design tokens and component styles from Sekura Design MCP 3.2.2 and follows its dashboard layout guidance. The publisher embeds the styles in the generated HTML, so the browser can display the page without contacting the design service. The default header reads **MailFlow Monitor**. Set your own identity and color overrides under `[Branding]` in `config.ini`. [Sekura Design](https://apps.tsiortos.com/sekuradesign)
 
-The status panel beneath the site header shows end-to-end delivery and overall Exchange mailbox health side by side, followed by the last completed check, the last successful delivery run and the monitoring schedule. The five performance KPIs follow immediately below it. Three tabs follow the KPIs. **Monitoring history** opens by default. **Service checks** shows the latest run by group. **Tenant mail flow** shows the tenant transport and quarantine measurements, or an explanation when trace collection is disabled. Select a tab with a click or tap. With keyboard focus on a tab, use Left or Right to change tabs and Home or End to jump to the first or last one. The chosen tab has a linkable URL and stays selected on refresh. The history area displays four graphs in reading order, two per row on desktop and one per row on narrow screens. Select 7, 14 or 30 days to change the graphs’ period. Each period ends on the configured local date when the snapshot was published. Freshness and the monitoring schedule continue to use the browser’s current time.
+The status panel beneath the site header shows end-to-end delivery and overall Exchange mailbox health side by side, followed by the last completed check, the last successful delivery run and the monitoring schedule. The five performance KPIs follow immediately below it. Open **Help** beside the three tabs to see what each of the 21 service checks measures, which checks contribute to the two headline statuses, and how to interpret durations and skipped results. The guide is included in the generated HTML and the offline example. Three tabs follow the KPIs. **Monitoring history** opens by default. **Service checks** shows the latest run by group. **Tenant mail flow** shows the tenant transport and quarantine measurements, or an explanation when trace collection is disabled. Select a tab with a click or tap. With keyboard focus on a tab, use Left or Right to change tabs and Home or End to jump to the first or last one. The chosen tab has a linkable URL and stays selected on refresh. The history area displays four graphs in reading order, two per row on desktop and one per row on narrow screens. Select 7, 14 or 30 days to change the graphs’ period. Each period ends on the configured local date when the snapshot was published. Freshness and the monitoring schedule continue to use the browser’s current time.
 
 | Graph | Reading the graph |
 |---|---|
@@ -498,6 +523,7 @@ $bytes = [Text.Encoding]::UTF8.GetBytes($source)
 | SMTP 553 / 5.7.1 | Configured sender authorization and recipient/relay policy. Use Test-SmtpDiagnostics.ps1 with the same private INI. |
 | Graph token works, Graph returns 403 | Mailbox GUID, registered enterprise app ID, scope/role assignment and server-side cache. Run PS5.1 permission diagnostic. Do not add broad Graph permissions. |
 | IMAP authentication failure | IMAP.AccessAsApp admin consent, direct FullAccess, enabled mailbox, TCP/TLS and OAuth audience. |
+| GraphMail times out after Graph Inbox access passes | Read the run’s private Graph request and polling events in section 5. Confirm which stage timed out and whether Graph saw a candidate. |
 | IMAP retrieval failure after login | Inspect IMAP polling command/error ID and script line in private log; no permission reset if Inbox auth passed. Graph cleanup remains independent. |
 | Trace 401/403 | Run `Test-MessageTraceApi.ps1` with the monitor’s configuration. Check the failed request’s operation and Graph request ID. See section 5 for dedicated trace app setup and consent. |
 | Trace 429 | Review the private backoff and tenant-wide usage. Adjust scheduling or detail sampling. Size the page budget for tenant volume in the interval and any older pending rechecks. |
@@ -572,9 +598,9 @@ foreach ($file in $files) {
 }
 ```
 
-Run `node tests/test-dashboard.cjs` on a development machine to verify aggregation, schedule boundaries and the graph order in both the published template and the synthetic example. The static dashboard has no Node.js dependency.
+Run `node tests/test-dashboard.cjs` on a development machine to verify aggregation, schedule boundaries and the graph order in both the published template and the synthetic example. It also verifies that the Help guide covers every published check and preserves tab navigation. The static dashboard has no Node.js dependency.
 
-The suite includes offline regression tests for end-to-end delivery, Exchange mailbox status, public history, worker deadlines, log retention, tenant pagination, trend calculations and Message Trace diagnostics. `Test-ServiceStatus.ps1` covers the independent delivery and mailbox outcomes, including runs with trace failures.
+The suite includes offline regression tests for end-to-end delivery, Exchange mailbox status, public history, worker deadlines, log retention, tenant pagination, trend calculations and Message Trace diagnostics. `Test-GraphMailPolling.ps1` exercises candidate verification, HTTP cancellation, timeouts and throttling. `Test-ServiceStatus.ps1` covers the independent delivery and mailbox outcomes, including runs with trace failures.
 
 Build each release from the clean `config.example.ini` template. Generate the packaged starter `config.ini` from that template. Keep the operator’s private `config.ini` out of source control. Future releases must include the complete monitor/lib, current configuration templates, both supplied administrative helpers, diagnostics including `Test-MessageTraceApi.ps1`, deployment files, tests, current README, example HTML/JSON and desktop/mobile screenshots. Preserve config/logs on upgrade; no credentials in archives. Only the dedicated publication files belong in the web root.
 

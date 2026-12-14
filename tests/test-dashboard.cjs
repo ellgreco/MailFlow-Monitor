@@ -291,6 +291,8 @@ function tabFixture(hash = '') {
     return target;
   }
   const panels = panelIds.map(element);
+  const helpReturn = element('help-return');
+  element('test-help');
   const tabs = panels.map(panel => {
     const tab = element('tab-' + panel.id);
     tab.setAttribute('aria-controls', panel.id);
@@ -315,7 +317,7 @@ function tabFixture(hash = '') {
       assert.equal(tabs[i].tabIndex, i === index ? 0 : -1);
     });
   }
-  return {tabs, win, key, check, focused: () => focused};
+  return {tabs, win, key, check, helpReturn, focused: () => focused};
 }
 
 const fixture = tabFixture();
@@ -333,6 +335,11 @@ assert.equal(fixture.key(0, 'Tab'), false);
 fixture.win.location.hash = '#tenant-mail-flow';
 fixture.win.dispatchEvent(new Event('hashchange'));
 fixture.check(2);
+fixture.win.location.hash = '#test-help';
+fixture.win.dispatchEvent(new Event('hashchange'));
+fixture.check(2);
+assert.equal(fixture.helpReturn.getAttribute('href'), '#tenant-mail-flow');
+assert.equal(tabFixture('#test-help').helpReturn.getAttribute('href'), '#monitoring-history');
 tabFixture('#unknown').check(0);
 
 const chartHeadings = ['Service group performance','Average response time','Failed tests','Transport history'];
@@ -351,6 +358,11 @@ for (const file of ['lib/status-template.html','example-status.html']) {
     assert.equal(snapshot[1], '{{HISTORY_JSON}}');
   }
   const main = html.match(/<main\b[^>]*>([\s\S]*?)<\/main>/i)[1];
+  assert.match(main, /<a\b[^>]*href="#test-help"[^>]*>Help<\/a>/);
+  const guide = main.match(/<article\b[^>]*id="test-help"[^>]*>([\s\S]*?)<\/article>/)[1];
+  const definitions = Array.from(guide.matchAll(/<dt data-check="(\w+)">([^<]+)<\/dt><dd>([^<]+)<\/dd>/g));
+  assert.deepEqual(definitions.map(match => match[1]).sort(), [...keys].sort(), file + ': every check explained once');
+  assert.match(guide, /id="help-return" href="#monitoring-history"/);
   const sections = Array.from(main.matchAll(/<section\b[^>]*>[\s\S]*?<\/section>/gi), entry => entry[0]);
   assert.match(sections[0], /^<section\b[^>]*\bid="summary-panel"/i, `${file}: overall status first`);
   assert.doesNotMatch(main, /<h1\b/i, file + ': no repeated dashboard title in the main content');

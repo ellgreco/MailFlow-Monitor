@@ -33,7 +33,7 @@ function Invoke-ServiceWorker {
     foreach ($key in @($checks.Keys)) { if ($key -notin $owned -and $key -notin @('SMTP','GraphMail','IMAPMail')) { $checks.Remove($key) } }
     foreach ($key in @('SMTP','GraphMail','IMAPMail')) { if ($key -notin $owned -and $context.Checks[$key]) { $checks[$key]=$context.Checks[$key] } }
     foreach ($key in @('SmtpStartedUtc','SmtpAcceptedUtc','ReceivedUtc','ReceivedInternetMessageId','GraphMessageId','GraphVerification','ImapVerification','DeliverySeconds','GraphVisibleSeconds','ImapVisibleSeconds')) { $result[$key]=$context[$key] }
-    $graphToken=$null; $imapToken=$null; $imapConnection=$null
+    $graphToken=$null; $imapToken=$null; $imapConnection=$null; $GraphMailContext=$null
     $sw=[Diagnostics.Stopwatch]::StartNew()
     try {
         Write-Log "BEGIN $WorkerRole worker."
@@ -55,11 +55,18 @@ function Invoke-ServiceWorker {
             }
             { $_ -in @('GraphMail','Calendar','Contacts','Cleanup') } {
                 try {
-                    $graphToken=Get-AppToken $ClientId 'https://graph.microsoft.com' $ClientSecret $CertificateThumbprint
+                    $tokenOptions=@{}
+                    if ($WorkerRole -eq 'GraphMail') {
+                        $GraphMailContext=@{Client=(New-GraphMailClient);DeadlineUtc=$script:WorkerDeadlineUtc.AddSeconds(-5);Limit='WorkerBudget';Attempt=0}
+                        $tokenOptions.GraphContext=$GraphMailContext
+                    }
+                    $graphToken=Get-AppToken $ClientId 'https://graph.microsoft.com' $ClientSecret $CertificateThumbprint @tokenOptions
                     if ($WorkerRole -eq 'GraphMail') { Set-Check GraphAuthentication Passed 'App-only token acquired.' (Get-Elapsed $sw) }
                 } catch {
                     Write-FailureDiagnostic $WorkerRole OAuthToken $_
-                    Set-Check $owned[0] Failed 'Graph token acquisition failed.' (Get-Elapsed $sw)
+                    if ($WorkerRole -eq 'GraphMail' -and $_.Exception -is [TimeoutException]) {
+                        Set-Check GraphAuthentication Timeout 'Graph token request exceeded its deadline.' (Get-Elapsed $sw)
+                    } else { Set-Check $owned[0] Failed 'Graph token acquisition failed.' (Get-Elapsed $sw) }
                     break
                 }
                 switch ($WorkerRole) {
@@ -95,6 +102,7 @@ function Invoke-ServiceWorker {
         $first=@($owned | Where-Object { $checks[$_].Status -eq 'Pending' } | Select-Object -First 1)
         if ($first.Count) { Set-Check $first[0] Failed 'Worker error; inspect private diagnostics.' (Get-Elapsed $sw) }
     } finally {
+        if ($GraphMailContext) { $GraphMailContext.Client.Dispose() }
         foreach ($key in $owned) { if ($checks[$key].Status -eq 'Pending') { Set-Check $key Skipped 'Prerequisite failed.' } }
         $result.WorkerComplete=$true
         Save-WorkerCheckpoint
@@ -108,10 +116,20 @@ function Invoke-ProbePolling([string]$Protocol) {
     $name=if ($Protocol -eq 'Graph') {'GraphMail'} else {'IMAPMail'}
     $connection=$null; $imapToken=$null
     $authWatch=[Diagnostics.Stopwatch]::StartNew()
+    if ($Protocol -eq 'Graph') {
+        $pollDeadline=[datetimeoffset]::UtcNow.AddSeconds($TimeoutSeconds)
+        if ($pollDeadline -lt $GraphMailContext.DeadlineUtc) {
+            $GraphMailContext.DeadlineUtc=$pollDeadline
+            $GraphMailContext.Limit='PollingWindow'
+        }
+        Write-Diagnostic Graph MailPolling Started @{DeadlineUtc=$GraphMailContext.DeadlineUtc.ToString('o');Limit=$GraphMailContext.Limit;PollIntervalSeconds=$PollIntervalSeconds} INFO
+    }
     try {
         do {
+            $retryDelay=$PollIntervalSeconds
+            $requestTimedOut=$false
             try {
-                if ($Protocol -eq 'Graph') { $found=Find-GraphProbe }
+                if ($Protocol -eq 'Graph') { $GraphMailContext.Attempt++; $found=Find-GraphProbe }
                 else {
                     if (-not $connection) {
                         $authWatch.Restart()
@@ -123,7 +141,7 @@ function Invoke-ProbePolling([string]$Protocol) {
                 }
                 $apiError=$false
                 if ($found -eq 'Found') {
-                    $elapsed=[math]::Round([math]::Max(0,([datetimeoffset]::UtcNow-[datetimeoffset]$result.SmtpStartedUtc).TotalSeconds),3)
+                    $elapsed=[math]::Round([math]::Max(0.0,([datetimeoffset]::UtcNow-[datetimeoffset]$result.SmtpStartedUtc).TotalSeconds),3)
                     if ($Protocol -eq 'Graph') { $result.GraphVisibleSeconds=$elapsed } else { $result.ImapVisibleSeconds=$elapsed }
                     Set-Check $name Passed 'Unique probe verified.' $elapsed
                     return
@@ -132,16 +150,31 @@ function Invoke-ProbePolling([string]$Protocol) {
             } catch {
                 $apiError=$true
                 Write-FailureDiagnostic $Protocol MailPolling $_
-                if ($Protocol -eq 'IMAP') {
+                if ($Protocol -eq 'Graph') {
+                    $requestTimedOut=$_.Exception -is [TimeoutException]
+                    if ($_.Exception.Data['HttpStatus'] -in @(400,401,403)) {
+                        Set-Check GraphMail Failed "Graph rejected the probe lookup (HTTP $($_.Exception.Data['HttpStatus']))." (Get-Elapsed $watch)
+                        return
+                    }
+                    if ($_.Exception.Data['HttpStatus'] -in @(429,503) -and $null -ne $_.Exception.Data['RetryAfterSeconds']) {
+                        $retryDelay=[math]::Max($retryDelay,$_.Exception.Data['RetryAfterSeconds'])
+                        Write-Diagnostic Graph MailPolling RetryAfter @{Attempt=$GraphMailContext.Attempt;DelaySeconds=$retryDelay}
+                    }
+                } else {
                     Close-Imap $connection; $connection=$null
                     if ($checks.IMAPAuthentication.Status -ne 'Passed') { Set-Check IMAPAuthentication Failed 'OAuth or Inbox access failed; retrying.' (Get-Elapsed $authWatch) }
                     if (Test-ImapLocalFailure $_) { Set-Check $name Failed 'Local IMAP polling error; see private diagnostics.' (Get-Elapsed $watch); return }
                 }
             }
             $remaining=$TimeoutSeconds-$watch.Elapsed.TotalSeconds
-            if ($remaining -gt 0) { Start-Sleep -Milliseconds ([int][math]::Ceiling(1000*[math]::Min($PollIntervalSeconds,$remaining))) }
-        } while ($watch.Elapsed.TotalSeconds -lt $TimeoutSeconds)
+            if ($Protocol -eq 'Graph') { $remaining=($GraphMailContext.DeadlineUtc-[datetimeoffset]::UtcNow).TotalSeconds }
+            if ($remaining -gt 0) { Start-Sleep -Milliseconds ([int][math]::Ceiling(1000*[math]::Min([double]$retryDelay,$remaining))) }
+        } while ($watch.Elapsed.TotalSeconds -lt $TimeoutSeconds -and ($Protocol -ne 'Graph' -or [datetimeoffset]::UtcNow -lt $GraphMailContext.DeadlineUtc))
+        if ($Protocol -eq 'Graph') {
+            Write-Diagnostic Graph MailPolling PollingEnded @{Attempts=$GraphMailContext.Attempt;Limit=$GraphMailContext.Limit;ElapsedMs=$watch.ElapsedMilliseconds;MismatchSeen=$mismatch;LastRequestFailed=$apiError}
+        }
         if ($mismatch) { Set-Check $name Mismatch 'Candidate failed verification.' (Get-Elapsed $watch) }
+        elseif ($requestTimedOut) { Set-Check $name Timeout 'Graph request timed out before probe verification.' (Get-Elapsed $watch) }
         elseif ($apiError) { Set-Check $name Failed 'Last polling request failed.' (Get-Elapsed $watch) }
         else { Set-Check $name Timeout 'Unique probe not observed within polling window.' (Get-Elapsed $watch) }
     } finally { Close-Imap $connection }

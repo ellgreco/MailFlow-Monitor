@@ -14,6 +14,53 @@
   <a class="skip-link" href="#main">Skip to main content</a>
   {{HEADER_BRAND}}
   <main id="main" class="shell dashboard" tabindex="-1">
+    <article class="test-guide" id="test-help" tabindex="-1" aria-labelledby="test-help-title">
+      <div class="guide-heading"><h2 id="test-help-title">Test guide</h2><a id="help-return" href="#monitoring-history">Back to dashboard</a></div>
+      <h3>How to read the dashboard</h3>
+      <p><strong>End-to-end status</strong> has two stages. The SMTP server must accept the probe, then both Graph and IMAP must verify that same message in the Inbox. If IMAP passes and Graph times out, IMAP has confirmed delivery. End-to-end status is Degraded because Graph verification is incomplete.</p>
+      <p><strong>Overall service status</strong> combines the 12 Exchange Online mailbox checks for Graph, IMAP, cleanup, calendar and contacts. Tenant transport and quarantine each have their own status. An incomplete trace query can make its group Unknown.</p>
+      <p><strong>Timing.</strong> Delivery to mailbox runs from the start of SMTP submission to the receipt timestamp on the Graph-verified message. Visible via Graph and Visible via IMAP run from the same start to the poll that verified it. Calendar and Contacts lifecycle times each sum three successful operations. All durations are in seconds. A dash means no measurement is available.</p>
+      <p><strong>Outcomes.</strong> Passed means the check met its condition. Failed means an operation failed or an alert threshold was reached. Timeout means the check reached a deadline. Mismatch means an item was observed but failed verification. Skipped means the check did not run or had no applicable sample. History counts Failed, Timeout and Mismatch in the failed percentage and excludes skipped checks from the denominator.</p>
+      <div class="guide-groups">
+        <div><h3>Mail submission and mailbox access</h3>
+          <dl>
+            <dt data-check="SMTP">SMTP submission</dt><dd>Sends a uniquely marked message to the monitoring mailbox. A pass records acceptance by the configured SMTP server.</dd>
+            <dt data-check="GraphAuthentication">Graph authentication</dt><dd>Obtains an app-only access token for Microsoft Graph using the mailbox app’s credentials.</dd>
+            <dt data-check="GraphMailAccess">Graph Inbox access</dt><dd>Reads the Inbox message list in the configured mailbox. An empty list is a successful access check.</dd>
+            <dt data-check="GraphMail">Graph mail verification</dt><dd>Finds the submitted message in the Inbox and checks the sender, recipient, exact subject and body, and unique run ID. When configured, the original Message-ID must also match.</dd>
+            <dt data-check="IMAPAuthentication">IMAP authentication / Inbox</dt><dd>Authenticates with OAuth and opens the monitored Inbox read-only over IMAP.</dd>
+            <dt data-check="IMAPMail">IMAP mail visibility</dt><dd>Searches Inbox headers and verifies the probe’s exact subject and Message-ID under the configured matching rules. When both readers find the message, their received Message-IDs must agree.</dd>
+            <dt data-check="MailCleanup">Graph mail cleanup</dt><dd>After both readers finish, re-reads the Graph-verified message, checks its identity, deletes it and confirms it is absent from the Inbox. Cleanup is skipped if SMTP submission or Graph verification did not pass.</dd>
+          </dl>
+        </div>
+        <div><h3>Calendar and contacts</h3>
+          <dl>
+            <dt data-check="CalendarCreate">Calendar create</dt><dd>Creates a uniquely marked appointment in the monitoring mailbox and records its Graph item ID.</dd>
+            <dt data-check="Calendar">Calendar verify</dt><dd>Reads that appointment by ID and verifies its subject, transaction ID, free availability, disabled reminder and empty attendee list.</dd>
+            <dt data-check="CalendarDelete">Calendar delete</dt><dd>Deletes the appointment by its recorded ID and confirms that reading it returns HTTP 404.</dd>
+            <dt data-check="ContactCreate">Contact create</dt><dd>Creates a uniquely marked contact and records its Graph item ID.</dd>
+            <dt data-check="Contacts">Contact verify</dt><dd>Reads that contact by ID and verifies its display name, given name and run-specific surname.</dd>
+            <dt data-check="ContactDelete">Contact delete</dt><dd>Deletes the contact by its recorded ID and confirms that reading it returns HTTP 404.</dd>
+          </dl>
+        </div>
+        <div><h3>Exchange Online transport</h3>
+          <dl>
+            <dt data-check="TraceQuery">Message Trace API</dt><dd>Reads all trace pages for the displayed receipt interval and rechecks tracked pending deliveries when applicable. A complete interval can contain zero deliveries.</dd>
+            <dt data-check="TransportPending">Pending / long-pending recipient deliveries</dt><dd>Counts new pending messages and rechecks previously pending recipients. Fails if any observed pending recipient delivery has reached the configured age threshold.</dd>
+            <dt data-check="TransportDelivery">Delivery failure rate</dt><dd>Divides failed recipient deliveries by all recipient deliveries in the interval. Fails when both the configured minimum failed count and failure percentage are reached.</dd>
+            <dt data-check="TransportCoverage">Trace coverage</dt><dd>Confirms that every page for the reported interval was read. The displayed interval identifies the receipt times covered.</dd>
+            <dt data-check="TransportDetails">Connector / deferred details</dt><dd>Samples trace events for eligible recipients and counts deferrals and connector-related failure or deferral indications. A connector indication or failed detail request fails this check. Sampling is skipped when disabled, when no recipient deliveries qualify or when detail queries return no events.</dd>
+            <dt data-check="TenantQueueQuery">Tenant-wide pending message query</dt><dd>Counts distinct messages with at least one recipient reported pending across 90 UTC receipt dates. A complete scan can report zero. Incomplete scans show Unavailable. This reads message trace, which can lag the live connector queues.</dd>
+          </dl>
+        </div>
+        <div><h3>Exchange Online quarantine</h3>
+          <dl>
+            <dt data-check="QuarantineQuery">Quarantine trace API</dt><dd>Reads all tenant message-trace pages for the latest complete receipt hour ending before or at the configured visibility grace cutoff.</dd>
+            <dt data-check="QuarantineDisposition">Quarantine / spam-filtered recipient deliveries</dt><dd>Counts recipient deliveries classified as quarantined or filtered as spam in that hour. A pass means the count succeeded, including when it is positive. The quarantine rate uses all recipient deliveries in the hour as its denominator. These are activity counts for the receipt hour. A current inventory of held messages and release requests is a separate measure.</dd>
+          </dl>
+        </div>
+      </div>
+    </article>
     {{PREVIEW_NOTICE}}
     <section class="summary-panel" id="summary-panel" data-state="{{OVERALL_CLASS}}" aria-label="Current status">
       <div class="summary status-indicators">
@@ -62,10 +109,13 @@
         <div class="metric-history"><small class="metric-average">30-day avg: —</small><span class="spark" aria-hidden="true"></span></div>
       </div>
     </section>
-    <div class="dashboard-tabs" id="dashboard-tabs" role="tablist" aria-label="Dashboard sections" hidden>
-      <button type="button" role="tab" id="tab-history" aria-controls="monitoring-history">Monitoring history</button>
-      <button type="button" role="tab" id="tab-checks" aria-controls="service-checks">Service checks</button>
-      <button type="button" role="tab" id="tab-tenant" aria-controls="tenant-mail-flow">Tenant mail flow</button>
+    <div class="dashboard-navigation">
+      <div class="dashboard-tabs" id="dashboard-tabs" role="tablist" aria-label="Dashboard sections" hidden>
+        <button type="button" role="tab" id="tab-history" aria-controls="monitoring-history">Monitoring history</button>
+        <button type="button" role="tab" id="tab-checks" aria-controls="service-checks">Service checks</button>
+        <button type="button" role="tab" id="tab-tenant" aria-controls="tenant-mail-flow">Tenant mail flow</button>
+      </div>
+      <a class="guide-link" href="#test-help" aria-label="Help with service checks and measurements">Help</a>
     </div>
     <section class="trends" id="monitoring-history" aria-labelledby="trends-title">
       <div class="section-heading"><div><h2 id="trends-title">Monitoring history</h2><p class="history-note" id="history-note" role="status">Enable JavaScript to view monitoring history.</p></div><label class="range-label" for="range">Period <select class="sk-select" id="range" disabled><option value="7">Last 7 days</option><option value="14">Last 14 days</option><option value="30" selected>Last 30 days</option></select></label></div>

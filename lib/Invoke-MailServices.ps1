@@ -47,7 +47,7 @@ foreach ($name in (Get-ServiceStatusCheckNames)) {
     $checks[$name] = [ordered]@{ Status = 'Pending'; DurationSeconds = $null; Detail = ''; CheckedUtc = $null }
 }
 $result = [ordered]@{
-    Version = '4.4.1'; RunState = 'Completed'; TestId = $testId; StartedUtc = $started.ToString('o'); FinishedUtc = $null
+    Version = '4.4.2'; RunState = 'Completed'; TestId = $testId; StartedUtc = $started.ToString('o'); FinishedUtc = $null
     Status = 'Failed'; ExitCode = 5; LastSuccessfulUtc = $null; Checks = $checks; Groups = $null
     Subject = $subject; TenantId = $TenantId.ToString('D'); ClientId = $ClientId.ToString('D'); MailboxId = $MailboxId; ImapMailbox = $ImapMailbox
     ExpectedInternetMessageId = $null; ReceivedInternetMessageId = $null
@@ -153,7 +153,8 @@ function Invoke-GraphRequest {
     param(
         [Parameter(Mandatory)][ValidateSet('GET','POST','DELETE')][string]$Method,
         [Parameter(Mandatory)][string]$Path,
-        [hashtable]$Payload
+        [hashtable]$Payload,
+        [string]$Stage = 'InboxAccess'
     )
     # All requests are confined to the configured mailbox; no external pagination URLs.
     if ($Path -notmatch '^(?:mailFolders/inbox/messages|calendar/events|contacts)(?:[/?]|$)') { throw 'Unexpected Graph resource path.' }
@@ -167,7 +168,24 @@ function Invoke-GraphRequest {
         $request.Body = $Payload | ConvertTo-Json -Depth 10 -Compress
         $request.ContentType = 'application/json; charset=utf-8'
     }
-    $response = Invoke-WebRequest @request
+    $retryAfter=$null
+    if ($GraphMailContext -and $WorkerRole -eq 'GraphMail') {
+        $message=[Net.Http.HttpRequestMessage]::new([Net.Http.HttpMethod]::Get,$uri)
+        $http=$null
+        try {
+            $message.Headers.Authorization=[Net.Http.Headers.AuthenticationHeaderValue]::new('Bearer',$graphToken)
+            $message.Headers.Add('Prefer',$request.Headers.Prefer)
+            $http=Send-GraphMailRequest $GraphMailContext $message $Stage $RequestTimeoutSeconds
+            $headers=@{}
+            foreach ($header in $http.Headers) { $headers[$header.Key]=$header.Value }
+            $retry=$http.Headers.RetryAfter
+            if ($null -ne $retry.Delta) { $retryAfter=$retry.Delta.TotalSeconds }
+            elseif ($retry.Date) { $retryAfter=[math]::Max(0,($retry.Date-[datetimeoffset]::UtcNow).TotalSeconds) }
+            $response=@{StatusCode=[int]$http.StatusCode;Headers=$headers;Content=$http.Content.ReadAsStringAsync().GetAwaiter().GetResult()}
+        } finally { if ($http) { $http.Dispose() }; $message.Dispose() }
+    } else {
+        $response = Invoke-WebRequest @request
+    }
     $status = [int]$response.StatusCode
     $data = $null
     if ($status -in @(200,201) -and $response.Content) { $data = $response.Content | ConvertFrom-Json -Depth 30 }
@@ -182,16 +200,19 @@ function Invoke-GraphRequest {
     $parsed = [guid]::Empty
     $responseId = @($response.Headers['request-id']) | Select-Object -First 1
     if ([guid]::TryParse([string]$responseId,[ref]$parsed)) { $requestId = $parsed.ToString('D') }
-    return [pscustomobject]@{ StatusCode=$status; Data=$data; ErrorCode=$errorCode; RequestId=$requestId }
+    return [pscustomobject]@{ StatusCode=$status; Data=$data; ErrorCode=$errorCode; RequestId=$requestId; RetryAfterSeconds=$retryAfter }
 }
-function Get-Graph([string]$Identity,[string]$Path) {
+function Get-Graph([string]$Identity,[string]$Path,[string]$Stage='InboxAccess') {
     if ($Identity -ne $MailboxId) { throw 'Graph request outside configured mailbox.' }
-    Invoke-GraphRequest -Method GET -Path $Path
+    Invoke-GraphRequest -Method GET -Path $Path -Stage $Stage
 }
 function Assert-GraphStatus($Response,[int]$Expected,[string]$Service,[string]$Stage) {
     if ($Response.StatusCode -ne $Expected) {
         Write-Diagnostic $Service $Stage 'UnexpectedHttpStatus' @{ HttpStatus=$Response.StatusCode; Expected=$Expected; GraphErrorCode=$Response.ErrorCode; RequestId=$Response.RequestId }
-        throw 'Unexpected Graph HTTP status.'
+        $failure=[InvalidOperationException]::new('Unexpected Graph HTTP status.')
+        $failure.Data['HttpStatus']=[int]$Response.StatusCode
+        if ($null -ne $Response.RetryAfterSeconds) { $failure.Data['RetryAfterSeconds']=$Response.RetryAfterSeconds }
+        throw $failure
     }
 }
 function Test-GraphInbox {
@@ -200,7 +221,11 @@ function Test-GraphInbox {
         $response = Get-Graph $MailboxId 'mailFolders/inbox/messages?$top=1&$select=id'
         Assert-GraphStatus $response 200 'Graph' 'InboxAccess'
         Set-Check 'GraphMailAccess' 'Passed' 'Read succeeded (empty collection is valid).' (Get-Elapsed $sw)
-    } catch { Write-FailureDiagnostic 'Graph' 'InboxAccess' $_; Set-Check 'GraphMailAccess' 'Failed' 'Graph Inbox read failed.' (Get-Elapsed $sw) }
+    } catch {
+        Write-FailureDiagnostic 'Graph' 'InboxAccess' $_
+        if ($_.Exception -is [TimeoutException]) { Set-Check GraphMailAccess Timeout 'Graph Inbox read exceeded its deadline.' (Get-Elapsed $sw) }
+        else { Set-Check GraphMailAccess Failed 'Graph Inbox read failed.' (Get-Elapsed $sw) }
+    }
 }
 function Confirm-GraphAbsent([string]$Path,[string]$Service) {
     # A successful DELETE must be followed by an independent GET returning 404.
@@ -550,28 +575,53 @@ function Test-GraphProbe($Mail) {
     return ($senderOk -and $recipientOk -and $subjectOk -and $bodyOk -and $guidOk -and (-not $RequireInternetMessageId -or $idOk))
 }
 function Find-GraphProbe {
-    $filter = [uri]::EscapeDataString("subject eq '$subject'")
-    $path = "mailFolders/inbox/messages?`$filter=$filter&`$top=50&`$select=id"
-    $list = Get-Graph $MailboxId $path
-    Assert-GraphStatus $list 200 'Graph' 'MailSearch'
-    $mismatch = $false
-    foreach ($item in $list.Data.value) {
-        if (-not $item.id) { continue }
-        $id = [uri]::EscapeDataString([string]$item.id)
-        $response = Get-Graph $MailboxId ('mailFolders/inbox/messages/'+$id+'?$select=id,subject,from,toRecipients,body,receivedDateTime,internetMessageId')
-        Assert-GraphStatus $response 200 'Graph' 'MailRead'
-        $mail = $response.Data
-        if ($mail.id -ceq $item.id -and (Test-GraphProbe $mail)) {
-            $result.GraphMessageId = [string]$mail.id
-            $result.ReceivedInternetMessageId = $mail.internetMessageId
-            $received = [datetimeoffset]$mail.receivedDateTime
-            $result.ReceivedUtc = $received.ToUniversalTime().ToString('o')
-            $result.DeliverySeconds = [math]::Round(($received - [datetimeoffset]$result.SmtpStartedUtc).TotalSeconds,3)
-            return 'Found'
+    # Look for the exact subject amongst recent headers without fetching unrelated bodies.
+    # If there are older messages, use a targeted query across the Inbox before the next poll.
+    $recent=Get-Graph $MailboxId 'mailFolders/inbox/messages?$orderby=receivedDateTime%20desc&$top=50&$select=id,subject' RecentInbox
+    Assert-GraphStatus $recent 200 Graph RecentInbox
+    if ($recent.Data.value -isnot [array]) { throw 'Graph Inbox response lacks a message collection.' }
+    $candidates=@($recent.Data.value | Where-Object { $_.id -and $_.subject -ceq $subject })
+    $more=[bool]$recent.Data.'@odata.nextLink' -or $recent.Data.value.Count -ge 50
+    Write-Diagnostic Graph RecentInbox SearchResult @{Attempt=$GraphMailContext.Attempt;Rows=$recent.Data.value.Count;Candidates=$candidates.Count;MoreAvailable=$more} INFO
+    $seen=[Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    $mismatch=$false
+    foreach ($method in @('RecentInbox','SubjectFilter')) {
+        if ($method -eq 'SubjectFilter') {
+            if (-not $more) { break }
+            $filter=[uri]::EscapeDataString("subject eq '$subject'")
+            $path="mailFolders/inbox/messages?`$filter=$filter&`$top=50&`$select=id"
+            $list=Get-Graph $MailboxId $path SubjectFilter
+            Assert-GraphStatus $list 200 Graph SubjectFilter
+            if ($list.Data.value -isnot [array]) { throw 'Graph subject response lacks a message collection.' }
+            $candidates=@($list.Data.value)
+            Write-Diagnostic Graph SubjectFilter SearchResult @{Attempt=$GraphMailContext.Attempt;Candidates=$candidates.Count} INFO
         }
-        $mismatch = $true
+        foreach ($item in $candidates) {
+            if (-not $item.id -or -not $seen.Add([string]$item.id)) { continue }
+            $id=[uri]::EscapeDataString([string]$item.id)
+            $response=Get-Graph $MailboxId ('mailFolders/inbox/messages/'+$id+'?$select=id,subject,from,toRecipients,body,receivedDateTime,internetMessageId') ReadCandidate
+            if ($response.StatusCode -eq 404) {
+                Write-Diagnostic Graph ReadCandidate CandidateDisappeared @{Attempt=$GraphMailContext.Attempt;Method=$method} INFO
+                continue
+            }
+            Assert-GraphStatus $response 200 Graph ReadCandidate
+            $mail=$response.Data
+            $itemIdMatches=$mail.id -ceq $item.id
+            $verified=Test-GraphProbe $mail
+            if ($itemIdMatches -and $verified) {
+                $received=[datetimeoffset]$mail.receivedDateTime
+                $result.GraphMessageId=[string]$mail.id
+                $result.ReceivedInternetMessageId=$mail.internetMessageId
+                $result.ReceivedUtc=$received.ToUniversalTime().ToString('o')
+                $result.DeliverySeconds=[math]::Round(($received-[datetimeoffset]$result.SmtpStartedUtc).TotalSeconds,3)
+                return 'Found'
+            }
+            $mismatch=$true
+            Write-Diagnostic Graph ReadCandidate VerificationMismatch @{Attempt=$GraphMailContext.Attempt;Method=$method;ItemIdMatches=$itemIdMatches;Fields=$result.GraphVerification}
+        }
     }
-    if ($mismatch) { return 'Mismatch' }; return 'NotFound'
+    if ($mismatch) { return 'Mismatch' }
+    return 'NotFound'
 }
 function Confirm-ImapCorrelation {
     # IMAP may find the probe before Graph does. Reconcile IDs after both checks
@@ -681,7 +731,7 @@ try {
     # Existing public files are replaced atomically; private log is never published.
     if (-not [IO.File]::Exists($logFile)) { [IO.File]::WriteAllText($logFile,'') }
     Set-UnixOutputMode -Path $logFile -Mode '0600'
-    Write-Log 'BEGIN monitoring run (v4.4.1).'
+    Write-Log 'BEGIN monitoring run (v4.4.2).'
     . (Join-Path $PSScriptRoot 'LogRetention.ps1')
     $historySettings=Get-DashboardSettings $DashboardSettings
     $reportDays=if ($historySettings.StatisticsEnabled) { $historySettings.RetentionDays } else { 30 }
@@ -696,7 +746,7 @@ try {
         try {
             $previous = Get-Content -LiteralPath $latestPath -Raw | ConvertFrom-Json
             # A previous success must refer to the current monitoring target.
-            if ($previous.Version -in @('3.8','3.9','3.9.1','3.9.2','3.9.3','3.9.4','3.10.0','4.0.0','4.1.0','4.1.1','4.2.0','4.2.1','4.2.2','4.2.3','4.2.4','4.3.0','4.4.0','4.4.1') -and $previous.MailboxId -eq $MailboxId -and $previous.ImapMailbox -eq $ImapMailbox) {
+            if ($previous.Version -in @('3.8','3.9','3.9.1','3.9.2','3.9.3','3.9.4','3.10.0','4.0.0','4.1.0','4.1.1','4.2.0','4.2.1','4.2.2','4.2.3','4.2.4','4.3.0','4.4.0','4.4.1','4.4.2') -and $previous.MailboxId -eq $MailboxId -and $previous.ImapMailbox -eq $ImapMailbox) {
                 $result.LastSuccessfulUtc = Get-PreviousServiceSuccess $previous
             } else {
                 Write-Log 'Monitoring version or target changed; previous success not carried forward.'
