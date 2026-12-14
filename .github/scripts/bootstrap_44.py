@@ -17,13 +17,13 @@ REPOSITORY = "ellgreco/MailFlow-Monitor"
 HISTORY = [
     ("4.4.0", "5f2b75879195e52454152fc89a0704af7441bb3b", "fdd67e285f0495c1aee27e1ec4d0ed278ed185a520aaa60eeb12767537b308f3",
      "Separate end-to-end and Exchange mailbox service statuses; independent tenant pending-message, transport and quarantine workers; observed pending totals and new versus previously pending counts; configurable branding and time zone."),
-    ("4.4.1", "94d4667d5c8ce92f4d810f57a892216c830806a2", "a6e4baaf1025bc436b1d614ccfe5ae2215d5e753ee2c285e230eb98b19bfe856",
+    ("4.4.1", "0b413823009d177ea7c7627f8eb676f72dca6309", "a6e4baaf1025bc436b1d614ccfe5ae2215d5e753ee2c285e230eb98b19bfe856",
      "Monitoring history, Service checks and Tenant mail flow tabs; concurrent tenant queue windows; bounded pagination and scan deadlines; improved timeout diagnostics."),
     ("4.4.2", "61a778bb36c8e992f5d9c1b4ab05b336823d15e8", "831e402c71b321c3c7f268e958c0cee05d5dee9578dba5b7c061e9229f266931",
      "Help for all 21 service checks; recent-Inbox discovery followed by exact-subject fallback; verified candidate reads; bounded Graph requests and polling; detailed Graph diagnostics."),
-    ("4.4.3", "614a4e2a12bbb98e009d903600458f89ded7e171", "bfec887d26c1304b6872277bde49a526e4daa94506e283f2a76ff7bb38aa0d49",
+    ("4.4.3", "89b4907064a99e779d8b8251c98ec901cf20e73d", "bfec887d26c1304b6872277bde49a526e4daa94506e283f2a76ff7bb38aa0d49",
      "More spacious dashboard and KPI cards; Help displays effective configuration thresholds and explains transport and quarantine measurements."),
-    ("4.4.4", "e757a915f179682af99e56ac2b33b0183e3b8bb8", "90631839beb69272bf1f9b6f46596100e89767bd1d1b6fe7e336a05194fe0497",
+    ("4.4.4", "49e88f979fcf458c92a7dec6f333c8f089174845", "90631839beb69272bf1f9b6f46596100e89767bd1d1b6fe7e336a05194fe0497",
      "Separate per-run transport and hourly quarantine/transport graphs; a Failed tests tab containing Date, Time and Test, newest first and 25 checks per page."),
 ]
 
@@ -110,6 +110,12 @@ def prepare():
         )
         (OUT / f"v{version}.md").write_text(notes, encoding="utf-8")
         print(f"Verified historical v{version}: {expected}", flush=True)
+
+    current = ROOT / "dist/MailFlow-Monitor-v4.4.5.zip"
+    expected_latest = "8b20deebd97ed81686064dbf8a281cabb11134d84cb5e80ab1c9cdb80edab571"
+    if hashlib.sha256(current.read_bytes()).hexdigest() != expected_latest:
+        raise ValueError("Current package differs from the reviewed v4.4.5 archive.")
+    print(f"Verified current v4.4.5: {expected_latest}", flush=True)
 
 
 def check_context():
