@@ -8,6 +8,10 @@ on:
 permissions:
   contents: read
 
+env:
+  POWERSHELL_TELEMETRY_OPTOUT: '1'
+  POWERSHELL_UPDATECHECK: 'Off'
+
 jobs:
   test:
     name: Tests (${{ matrix.os }})

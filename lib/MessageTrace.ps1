@@ -36,105 +36,10 @@ function Get-TenantTraceWindow([datetimeoffset]$RunStarted,[int]$GraceMinutes) {
     return @{ Start=$end.AddHours(-1); End=$end }
 }
 
-function ConvertTo-TransportCutoff($Value) {
-    if ($Value -is [string]) {
-        if ($Value -notmatch '^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.0{1,7})?(Z|\+00:00)$') { throw 'Invalid transport cutoff format.' }
-    } elseif ($Value -is [datetime]) {
-        if ($Value.Kind -eq [DateTimeKind]::Unspecified) { throw 'Transport cutoff is missing a timezone.' }
-    } elseif ($Value -isnot [datetimeoffset]) { throw 'Missing transport cutoff.' }
-    $cutoff = [datetimeoffset]::Parse((ConvertTo-UtcTimestamp $Value))
-    if ($cutoff.Ticks % [TimeSpan]::TicksPerSecond -ne 0) { throw 'Invalid transport cutoff precision.' }
-    return $cutoff
-}
-
-function Get-TransportPendingIndex($TrackingRows,[datetimeoffset]$End) {
-    if ($TrackingRows -isnot [array]) { throw 'Pending recipient index is missing.' }
-    $index = @{}
-    foreach ($entry in $TrackingRows) {
-        if ($entry.Key -isnot [string] -or $entry.Key -cnotmatch '^[0-9a-f]{64}$' -or $index.ContainsKey($entry.Key)) { throw 'Invalid pending recipient key.' }
-        $received = ConvertTo-TransportCutoff $entry.ReceivedUtc
-        if ($received -ge $End) { throw 'Pending receipt lies beyond the prior poll.' }
-        $index.Add($entry.Key,$received)
-    }
-    return $index
-}
-
-function Read-TransportCursor([switch]$IncludePending) {
-    $path = Join-Path $LogDirectory '.transport-cursor.json'
-    try {
-        try { $attributes = [IO.File]::GetAttributes($path) }
-        catch [IO.FileNotFoundException] { return }
-        catch [IO.DirectoryNotFoundException] { return }
-        if ($attributes -band ([IO.FileAttributes]::Directory -bor [IO.FileAttributes]::ReparsePoint)) { throw 'Invalid cursor file.' }
-        $cursor = Get-Content -LiteralPath $path -Raw -ErrorAction Stop | ConvertFrom-Json -AsHashtable -ErrorAction Stop
-        if ($cursor.SchemaVersion -ne 1 -or -not $cursor.TenantId -or -not $cursor.ClientId) { throw 'Invalid cursor schema.' }
-        $storedTenant = [guid]::Parse($cursor.TenantId)
-        $storedApp = [guid]::Parse($cursor.ClientId)
-        if ($storedTenant -ne $TenantId -or $storedApp -ne $TraceSettings.ClientId) {
-            Write-Diagnostic Transport Cursor IdentityChanged @{} INFO
-            return
-        }
-        $end = ConvertTo-TransportCutoff $cursor.WindowEndUtc
-        $index = Get-TransportPendingIndex $cursor.PendingRows $end
-        if ($IncludePending) { return @{End=$end; Pending=$index} }
-        return $end
-    } catch {
-        Write-Diagnostic Transport Cursor InvalidCursor @{}
-        throw 'Unable to read the last successful transport poll.'
-    }
-}
-
-function Save-TransportCursor($Snapshot,$TrackingRows) {
-    # The coordinator holds the run lock and calls this after writing the private report.
-    if ($Snapshot.Scope -ne 'Tenant' -or $Snapshot.WindowKind -ne 'SinceLastRun' -or
-        $Snapshot.Complete -isnot [bool] -or -not $Snapshot.Complete) { throw 'Incomplete transport results cannot advance the cursor.' }
-    $end = ConvertTo-TransportCutoff $Snapshot.WindowEndUtc
-    $start = ConvertTo-TransportCutoff $Snapshot.WindowStartUtc
-    if ($start -ge $end -or $start -lt $end.AddDays(-10)) { throw 'Invalid transport poll interval.' }
-    $previous = Read-TransportCursor
-    if ($previous -and $end -le $previous) { return }
-    $index = Get-TransportPendingIndex $TrackingRows $end
-    if ($index.Count -lt $Snapshot.Pending -or ($Snapshot.PreviousPendingAssessed -and
-        $index.Count -ne ([long]$Snapshot.Pending + [long]$Snapshot.PreviouslyPendingRecipients))) { throw 'Pending index count differs from its snapshot.' }
-    $clean = @(foreach ($entry in $index.GetEnumerator()) { @{Key=$entry.Key; ReceivedUtc=$entry.Value.ToString('o')} })
-    $cursor = [ordered]@{SchemaVersion=1; TenantId=$TenantId.ToString('D'); ClientId=([guid]$TraceSettings.ClientId).ToString('D'); WindowEndUtc=$end.ToString('o'); PendingRows=$clean}
-    Write-Atomic (Join-Path $LogDirectory '.transport-cursor.json') ($cursor | ConvertTo-Json -Depth 4 -Compress)
-}
-
-function Reset-TransportArrivalWindow($Window,[int]$IntervalMinutes) {
-    if (-not $Window.GapStart) { $Window.GapStart=$Window.Start }
-    $Window.Start=$Window.End.AddMinutes(-$IntervalMinutes)
-    $Window.BaselineKind='CoverageReset'
-    Write-Diagnostic Transport TraceWindow CoverageReset @{GapStartUtc=$Window.GapStart.ToString('o'); IntervalMinutes=$IntervalMinutes}
-}
-
-function Get-TransportTraceWindow([datetimeoffset]$RunStarted,[int]$IntervalMinutes) {
-    # Graph accepts UTC filters at second precision. Persist the exact exclusive upper bound.
+function Get-TransportTraceWindow([datetimeoffset]$RunStarted) {
+    # A rolling snapshot is independent of prior runs, restarts and scheduler gaps.
     $end = [datetimeoffset]::FromUnixTimeSeconds($RunStarted.ToUnixTimeSeconds())
-    $cursor = Read-TransportCursor -IncludePending
-    if ($null -eq $cursor) { return @{Start=$end.AddMinutes(-$IntervalMinutes); End=$end; BaselineKind='FirstRun'; PreviousPendingAssessed=$false} }
-    $previous = $cursor.End
-    if ($previous -ge $end) {
-        Write-Diagnostic Transport Cursor NonIncreasingCutoff @{}
-        throw 'Current run does not follow the last successful transport poll.'
-    }
-    $window=@{Start=$previous; End=$end; BaselineKind='PreviousSuccess'; PreviousPending=$cursor.Pending; PreviousPendingAssessed=$true}
-    $horizon=$end.AddDays(-90)
-    foreach ($key in @($cursor.Pending.Keys)) {
-        $received=$cursor.Pending[$key]
-        if ($received -le $horizon) {
-            if (-not $window.GapStart -or $received -lt $window.GapStart) { $window.GapStart=$received }
-            $cursor.Pending.Remove($key)
-        }
-    }
-    if ($window.GapStart) {
-        $window.PreviousPendingAssessed=$false
-        $window.BaselineKind='CoverageReset'
-        Write-Diagnostic Transport TraceWindow PendingRetentionExpired @{OldestUnverifiableUtc=$window.GapStart.ToString('o')}
-    }
-    # Graph permits a maximum ten-day arrival interval per request.
-    if ($previous -lt $end.AddDays(-10)) { Reset-TransportArrivalWindow $window $IntervalMinutes }
-    return $window
+    return @{Start=$end.AddMinutes(-15); End=$end; WindowKind='Rolling'; LookbackMinutes=15}
 }
 
 function Get-TraceWindowUri($Window,[bool]$OnlyPending) {
@@ -197,39 +102,7 @@ function Get-TenantTraceRows($Window,[string]$Token,[string]$Service,[switch]$On
     return $rows
 }
 
-function Get-TransportPendingKey($Row) {
-    $normalized = $Row.TraceId.ToLowerInvariant() + [char]0 + $Row.Recipient.ToLowerInvariant()
-    $bytes = [Text.Encoding]::UTF8.GetBytes($normalized)
-    return [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes)).ToLowerInvariant()
-}
-
-function Get-PreviouslyPendingRows($Window,[string]$Token) {
-    $index = $Window.PreviousPending
-    $confirmed = @{}
-    if (-not $index -or -not $index.Count) { return $confirmed }
-    # Re-read only receipt ranges that contain tracked deliveries. Graph requires
-    # second-precision bounds at most ten days apart. All ranges share a page limit.
-    $ranges = [Collections.Generic.List[object]]::new()
-    $range = $null
-    foreach ($received in ($index.Values | Sort-Object -Unique)) {
-        if (-not $range -or $received -ge $range.Start.AddDays(10)) {
-            $range = @{Start=$received; End=$null}
-            $ranges.Add($range)
-        }
-        $range.End = $received.AddSeconds(1)
-    }
-    $budget = @{Remaining=$TraceSettings.MaxPages}
-    foreach ($range in $ranges) {
-        $rows = Get-TenantTraceRows $range $Token Transport -OnlyPending -PageBudget $budget
-        foreach ($row in $rows.Values) {
-            $key = Get-TransportPendingKey $row
-            if ($index.ContainsKey($key)) { $confirmed[$key]=$row }
-        }
-    }
-    return $confirmed
-}
-
-function Get-TenantTraceSummary([string]$Kind,$Window,[hashtable]$Rows,[datetimeoffset]$CollectedUtc,[hashtable]$PreviouslyPending) {
+function Get-TenantTraceSummary([string]$Kind,$Window,[hashtable]$Rows,[datetimeoffset]$CollectedUtc) {
     $summary = [ordered]@{
         Scope='Tenant'; Complete=$true
         WindowStartUtc=$Window.Start.ToString('o'); WindowEndUtc=$Window.End.ToString('o')
@@ -243,15 +116,11 @@ function Get-TenantTraceSummary([string]$Kind,$Window,[hashtable]$Rows,[datetime
         }
         return $summary
     }
-    if ($Window.BaselineKind) {
-        $summary.WindowKind = 'SinceLastRun'
-        $summary.BaselineKind = $Window.BaselineKind
-        if ($Window.GapStart) { $summary.GapStartUtc = $Window.GapStart.ToString('o') }
-    }
+    $summary.WindowKind = $Window.WindowKind
+    $summary.LookbackMinutes = $Window.LookbackMinutes
     $pendingMessageIds = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
-    $pendingRows = [Collections.Generic.List[object]]::new()
     $summary += [ordered]@{
-        Pending=0; Stuck=0; StuckAfterMinutes=$TraceSettings.StuckAfterMinutes; OldestPendingSeconds=$null; Failed=0; Delivered=0
+        Pending=0; PendingMessages=0; Failed=0; Delivered=0
         DetailCandidates=0; DetailsSampled=$null; Deferred=$null; ConnectorErrors=$null
         LateDelivered=$null; TransportSamples=$null; TransportSecondsSum=$null
     }
@@ -260,40 +129,34 @@ function Get-TenantTraceSummary([string]$Kind,$Window,[hashtable]$Rows,[datetime
             'pending' {
                 $summary.Pending++
                 $null = $pendingMessageIds.Add($row.TraceId)
-                $pendingRows.Add($row)
             }
             'delivered' { $summary.Delivered++ }
             'failed' { $summary.Failed++ }
         }
     }
     $summary.PendingMessages = $pendingMessageIds.Count
-    $summary.PreviousPendingAssessed = [bool]$Window.PreviousPendingAssessed
-    $summary.PreviouslyPendingMessages = $null
-    $summary.PreviouslyPendingRecipients = $null
-    $summary.ObservedPendingMessages = $null
-    $summary.ObservedPendingRecipients = $null
-    $olderMessageIds = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
-    foreach ($row in $PreviouslyPending.Values) {
-        $pendingRows.Add($row)
-        $null = $pendingMessageIds.Add($row.TraceId)
-        $null = $olderMessageIds.Add($row.TraceId)
-    }
-    if ($summary.PreviousPendingAssessed) {
-        if ($null -eq $PreviouslyPending) { throw 'Missing recheck for previously observed pending deliveries.' }
-        $summary.PreviouslyPendingMessages = $olderMessageIds.Count
-        $summary.PreviouslyPendingRecipients = $PreviouslyPending.Count
-        $summary.ObservedPendingMessages = $pendingMessageIds.Count
-        $summary.ObservedPendingRecipients = $pendingRows.Count
-    }
-    $summary.InternalPendingRows = @(foreach ($row in $pendingRows) {
-        $age = ($CollectedUtc - $row.ReceivedUtc).TotalSeconds
-        if ($age -ge 60*$TraceSettings.StuckAfterMinutes) { $summary.Stuck++ }
-        $summary.OldestPendingSeconds = [math]::Round([math]::Max([double]$summary.OldestPendingSeconds,$age),0)
-        $second = [datetimeoffset]::FromUnixTimeSeconds($row.ReceivedUtc.ToUnixTimeSeconds())
-        @{Key=(Get-TransportPendingKey $row); ReceivedUtc=$second.ToString('o')}
-    })
     $summary.DetailCandidates = $summary.Pending + $summary.Failed + $summary.Delivered
     return $summary
+}
+
+function Get-PendingAgeSummary($ReceivedTicks,[datetimeoffset]$CollectedUtc,[datetimeoffset]$DeadlineUtc=[datetimeoffset]::MaxValue) {
+    $ages = @{Stuck=0; StuckAfterMinutes=$TraceSettings.StuckAfterMinutes; OldestPendingSeconds=$null; AveragePendingSeconds=$null}
+    $totalSeconds = 0.0
+    $count = 0
+    foreach ($ticks in $ReceivedTicks) {
+        if ([datetimeoffset]::UtcNow -ge $DeadlineUtc) { throw [TimeoutException]::new('Queue age aggregation exceeded its deadline.') }
+        $seconds = ($CollectedUtc.UtcTicks - [long]$ticks) / [double][TimeSpan]::TicksPerSecond
+        if ($seconds -lt 0) { throw 'Pending receipt is later than collection.' }
+        if ($seconds -ge 60*$TraceSettings.StuckAfterMinutes) { $ages.Stuck++ }
+        $ages.OldestPendingSeconds = [math]::Max([double]$ages.OldestPendingSeconds,$seconds)
+        $totalSeconds += $seconds
+        $count++
+    }
+    if ($count) {
+        $ages.OldestPendingSeconds = [math]::Round($ages.OldestPendingSeconds,3)
+        $ages.AveragePendingSeconds = [math]::Round($totalSeconds/$count,3)
+    }
+    return $ages
 }
 
 function Get-TenantDetailSample([hashtable]$Rows,[string]$Token) {
@@ -357,16 +220,13 @@ function New-TenantQueueClient([string]$Token) {
     return $client
 }
 function Get-TenantQueueCounts([datetimeoffset]$Start,[datetimeoffset]$End,[string]$Token,[datetimeoffset]$DeadlineUtc) {
+    if ($Start -ne $End.AddHours(-1)) { throw 'Queue receipt window must cover exactly one hour.' }
     $waiting = [Collections.Generic.Queue[object]]::new()
-    for ($lower=$Start; $lower -lt $End; $lower=$upper) {
-        $upper = $lower.AddDays(10)
-        if ($upper -gt $End) { $upper=$End }
-        $range = @{Index=$waiting.Count+1; Start=$lower; End=$upper; Seen=[Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)}
-        $range.Uri = Get-TraceWindowUri $range $true
-        $waiting.Enqueue($range)
-    }
-    $windowCount = $waiting.Count
-    $maxRequests = $windowCount + $TraceSettings.MaxPages - 1
+    $range = @{Index=1; Start=$Start; End=$End; Seen=[Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)}
+    $range.Uri = Get-TraceWindowUri $range $true
+    $waiting.Enqueue($range)
+    $windowCount = 1
+    $maxRequests = $TraceSettings.MaxPages
     $sent = 0
     $finished = 0
     $recipients = @{}
@@ -377,7 +237,7 @@ function Get-TenantQueueCounts([datetimeoffset]$Start,[datetimeoffset]$End,[stri
     $cancel = [Threading.CancellationTokenSource]::new()
     try {
         while ($waiting.Count -or $active.Count) {
-            while ($active.Count -lt 3 -and $waiting.Count) {
+            while ($active.Count -lt 1 -and $waiting.Count) {
                 if ([datetimeoffset]::UtcNow -ge $DeadlineUtc) { throw [TimeoutException]::new('Queue scan deadline reached.') }
                 $range = $waiting.Dequeue()
                 if ($range.Seen.Count -ge $TraceSettings.MaxPages -or $sent -ge $maxRequests) {
@@ -424,7 +284,10 @@ function Get-TenantQueueCounts([datetimeoffset]$Start,[datetimeoffset]$End,[stri
             } INFO
         }
         if ([datetimeoffset]::UtcNow -ge $DeadlineUtc) { throw [TimeoutException]::new('Queue scan deadline reached.') }
-        return @{PendingMessages=$messages.Count; PendingRecipients=$recipients.Count}
+        $collected = [datetimeoffset]::UtcNow
+        $counts = @{PendingMessages=$messages.Count; PendingRecipients=$recipients.Count; CollectedUtc=$collected.ToString('o')}
+        $counts += Get-PendingAgeSummary $recipients.Values $collected $DeadlineUtc
+        return $counts
     } catch {
         $now = [datetimeoffset]::UtcNow
         if (Test-TraceTimeoutException $_.Exception) {
@@ -453,6 +316,7 @@ function Invoke-TenantQueueWorker([datetimeoffset]$RunStarted) {
     $sw = [Diagnostics.Stopwatch]::StartNew()
     $result.TenantQueue = $null
     $stage = 'OAuthToken'
+    Set-Check TransportPending Skipped 'The one-hour pending query has not completed.'
     try {
         if (Test-TraceBackoff TenantQueue) {
             Set-Check TenantQueueQuery Failed 'Tenant pending scan deferred by previous throttling response.'
@@ -472,13 +336,17 @@ function Invoke-TenantQueueWorker([datetimeoffset]$RunStarted) {
         $token = Get-AppToken ([guid]$TraceSettings.ClientId) 'https://graph.microsoft.com' $TraceSettings.Secret $TraceSettings.Thumbprint -HttpTimeoutSeconds $tokenTimeout
         $stage = 'TraceQuery'
         $end = [datetimeoffset]::FromUnixTimeSeconds($RunStarted.ToUnixTimeSeconds())
-        $start = [datetimeoffset]($end.UtcDateTime.Date.AddDays(-89))
+        $start = $end.AddHours(-1)
         $counts = Get-TenantQueueCounts $start $end $token $deadline
         $result.TenantQueue = [ordered]@{
-            Complete=$true; WindowStartUtc=$start.ToString('o'); WindowEndUtc=$end.ToString('o')
-            CollectedUtc=[datetimeoffset]::UtcNow.ToString('o'); PendingMessages=$counts.PendingMessages; PendingRecipients=$counts.PendingRecipients
+            Complete=$true; WindowKind='Rolling'; LookbackMinutes=60
+            WindowStartUtc=$start.ToString('o'); WindowEndUtc=$end.ToString('o')
+            CollectedUtc=$counts.CollectedUtc; PendingMessages=$counts.PendingMessages; PendingRecipients=$counts.PendingRecipients
+            Stuck=$counts.Stuck; StuckAfterMinutes=$counts.StuckAfterMinutes
+            OldestPendingSeconds=$counts.OldestPendingSeconds; AveragePendingSeconds=$counts.AveragePendingSeconds
         }
-        Set-Check TenantQueueQuery Passed 'Tenant pending trace scan completed across the retained receipt dates.' (Get-Elapsed $sw)
+        Set-Check TenantQueueQuery Passed 'Pending trace scan completed for messages received in the last hour.' (Get-Elapsed $sw)
+        Set-Check TransportPending $(if ($counts.Stuck) {'Failed'} else {'Passed'}) "Pending messages received in the last hour: $($counts.PendingMessages). Pending recipient deliveries at or above the configured age threshold: $($counts.Stuck)."
     } catch {
         $result.TenantQueue = $null
         $timedOut = Test-TraceTimeoutException $_.Exception
@@ -503,19 +371,11 @@ function Invoke-TraceWorker([ValidateSet('Transport','Quarantine')][string]$Kind
             Set-Check $queryCheck Failed 'Trace request deferred by previous throttling response.'
             return
         }
-        $interval = (Get-DashboardSettings $DashboardSettings).IntervalMinutes
-        $window = if ($Kind -eq 'Transport') { Get-TransportTraceWindow $RunStarted $interval }
+        $window = if ($Kind -eq 'Transport') { Get-TransportTraceWindow $RunStarted }
                   else { Get-TenantTraceWindow $RunStarted $TraceSettings.VisibilityGraceMinutes }
         $token = Get-AppToken ([guid]$TraceSettings.ClientId) 'https://graph.microsoft.com' $TraceSettings.Secret $TraceSettings.Thumbprint
-        try { $rows = Get-TenantTraceRows $window $token $Kind }
-        catch [TracePageLimitException] {
-            if ($Kind -ne 'Transport' -or $window.BaselineKind -eq 'FirstRun' -or
-                $window.Start -ge $window.End.AddMinutes(-$interval)) { throw }
-            Reset-TransportArrivalWindow $window $interval
-            $rows = Get-TenantTraceRows $window $token $Kind
-        }
-        $previouslyPending = if ($Kind -eq 'Transport') { Get-PreviouslyPendingRows $window $token }
-        $summary = Get-TenantTraceSummary $Kind $window $rows ([datetimeoffset]::UtcNow) $previouslyPending
+        $rows = Get-TenantTraceRows $window $token $Kind
+        $summary = Get-TenantTraceSummary $Kind $window $rows ([datetimeoffset]::UtcNow)
         $result[$Kind] = $summary
         Set-Check $queryCheck Passed 'Tenant trace query completed for the full receipt interval.' (Get-Elapsed $sw)
     } catch {
@@ -528,8 +388,6 @@ function Invoke-TraceWorker([ValidateSet('Transport','Quarantine')][string]$Kind
         return
     }
     Set-Check TransportCoverage Passed "All trace pages read for the reported interval; $($summary.Total) recipient deliveries."
-    $previousCount = if ($summary.PreviousPendingAssessed) { $summary.PreviouslyPendingMessages } else { 'unknown' }
-    Set-Check TransportPending $(if ($summary.Stuck) {'Failed'} else {'Passed'}) "New pending messages: $($summary.PendingMessages). Previously observed messages still pending: $previousCount. Recipient deliveries at or above the configured age threshold: $($summary.Stuck)."
     $elevated = $summary.Total -gt 0 -and $summary.Failed -ge $TraceSettings.FailureWarningMinCount -and
         100.0*$summary.Failed -ge $TraceSettings.FailureRateWarningPercent*$summary.Total
     Set-Check TransportDelivery $(if ($elevated) {'Failed'} else {'Passed'}) "Failed recipient deliveries: $($summary.Failed) of $($summary.Total)."

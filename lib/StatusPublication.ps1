@@ -43,14 +43,20 @@ function New-ServiceGroup([string]$Name,[string]$Label,[string[]]$CheckNames,[ob
         $query = if ($Name -eq 'Transport') { 'TraceQuery' } else { 'QuarantineQuery' }
         $snapshot = $result.$Name
         $isTenant = $snapshot.Scope -eq 'Tenant'
-        if ($checks[$query].Status -ne 'Passed' -or ($isTenant -and -not (ConvertTo-PublicTraceSummary $snapshot).Complete)) {
+        $rolling = $Name -eq 'Transport' -and ($snapshot.WindowKind -eq 'Rolling' -or $result.TenantQueue.WindowKind -eq 'Rolling')
+        $queue = if ($rolling) { ConvertTo-PublicTenantQueue $result.TenantQueue $checks.TenantQueueQuery.Status }
+        if ($rolling -and $queue -and $checks.TransportPending.Status -in @('Failed','Timeout','Mismatch')) {
+            # The queue worker can assess pending age even when the independent transport query is unavailable.
+            $summary.Status = 'Degraded'
+        } elseif ($checks[$query].Status -ne 'Passed' -or (($isTenant -or $rolling) -and -not (ConvertTo-PublicTraceSummary $snapshot).Complete) -or
+            ($rolling -and -not $queue)) {
             $summary.Status = 'Unknown'
         } elseif ($summary.Failed -gt 0) {
             $summary.Status = 'Degraded'
         } elseif ($isTenant) {
             $unassessed = @($CheckNames | Where-Object {
                 $checks[$_].Status -ne 'Passed' -and -not (
-                    $checks[$_].Status -eq 'Skipped' -and ($_ -eq 'TransportDetails' -or $snapshot.Total -eq 0))
+                    $checks[$_].Status -eq 'Skipped' -and ($_ -eq 'TransportDetails' -or (-not $rolling -and $snapshot.Total -eq 0)))
             })
             $summary.Status = if ($unassessed.Count) { 'Unknown' } else { 'Operational' }
         } elseif ($null -ne $snapshot.Observed -and $snapshot.Observed -eq 0) {
@@ -81,6 +87,12 @@ function Get-ServiceGroups {
 }
 function Get-PublicTraceSkipReason([string]$Name) {
     if ($checks[$Name].Status -ne 'Skipped') { return }
+    if ($Name -eq 'TransportPending' -and ($result.Transport.WindowKind -eq 'Rolling' -or $result.TenantQueue.WindowKind -eq 'Rolling' -or
+        (-not $result.Transport -and $checks.Contains('TenantQueueQuery')))) {
+        if ($checks.TenantQueueQuery.Status -ne 'Passed' -or -not $result.TenantQueue) { return 'Pending queue data unavailable.' }
+        if (-not (ConvertTo-PublicTenantQueue $result.TenantQueue $checks.TenantQueueQuery.Status)) { return 'Pending queue collection incomplete.' }
+        return 'Pending-age assessment unavailable.'
+    }
     if ($Name -in @('TransportPending','TransportDelivery','TransportCoverage','TransportDetails')) {
         $snapshot = $result.Transport
         $query = 'TraceQuery'
@@ -99,6 +111,7 @@ function Get-PublicTraceSkipReason([string]$Name) {
             }
         }
         if ($snapshot.Total -eq 0) {
+            if ($snapshot.WindowKind -eq 'Rolling') { return 'No recipient deliveries visible in the last 15 minutes.' }
             if ($snapshot.WindowKind -eq 'SinceLastRun') { return 'No recipient deliveries visible in this interval.' }
             return 'No recipient deliveries in this hour.'
         }
@@ -192,7 +205,6 @@ function Get-TestGuideFields([System.Collections.IDictionary]$RuntimeSettings,$R
             $missing=$true
         }
     }
-    $fields.GUIDE_QUEUE_PAGES=if ($fields.GUIDE_PAGES -is [string]) { '—' } else { 8 + $fields.GUIDE_PAGES }
     $fields.GUIDE_TOKEN=if ($fields.GUIDE_POLL -is [string] -or $fields.GUIDE_REQUEST -is [string]) { '—' }
         else { [math]::Max(600, $fields.GUIDE_POLL + 2*$fields.GUIDE_REQUEST) }
     $fields.GUIDE_ORIGINAL_ID=if ($RuntimeSettings.RequireInternetMessageId -isnot [bool]) { $missing=$true; 'unrecorded' }
@@ -222,7 +234,7 @@ function Publish-Status {
         $reason = Get-PublicTraceSkipReason $name
         if ($reason) { $rows[$name].Reason = $reason }
     }
-    $public = [ordered]@{ Status=$result.Status; RunState=$result.RunState; DisplayTimeZone=$displayZone.Id; StartedUtc=$result.StartedUtc; Schedule=@{StartTime=$dashboard.StartTime;EndTime=$dashboard.EndTime;IntervalMinutes=$dashboard.IntervalMinutes;TimeZone=$dashboard.TimeZone;MaxRunSeconds=$dashboard.MaxRunSeconds}; RefreshSeconds=$dashboard.RefreshSeconds; StatisticsEnabled=$dashboard.StatisticsEnabled; FinishedUtc=$result.FinishedUtc; LastSuccessfulUtc=$result.LastSuccessfulUtc; StaleAfterSeconds=$StaleAfterSeconds; DeliverySeconds=$result.DeliverySeconds; GraphVisibleSeconds=$result.GraphVisibleSeconds; ImapVisibleSeconds=$result.ImapVisibleSeconds; Checks=$rows; Groups=$result.Groups; Transport=(ConvertTo-PublicTraceSummary $result.Transport); Quarantine=(ConvertTo-PublicTraceSummary $result.Quarantine); TraceEnabled=[bool]$result.TraceEnabled; Workers=@{} }
+    $public = [ordered]@{ Status=$result.Status; RunState=$result.RunState; DisplayTimeZone=$displayZone.Id; StartedUtc=$result.StartedUtc; Schedule=@{StartTime=$dashboard.StartTime;EndTime=$dashboard.EndTime;IntervalMinutes=$dashboard.IntervalMinutes;TimeZone=$dashboard.TimeZone;MaxRunSeconds=$dashboard.MaxRunSeconds}; RefreshSeconds=$dashboard.RefreshSeconds; StatisticsEnabled=$dashboard.StatisticsEnabled; FinishedUtc=$result.FinishedUtc; LastSuccessfulUtc=$result.LastSuccessfulUtc; StaleAfterSeconds=$StaleAfterSeconds; DeliverySeconds=$result.DeliverySeconds; GraphVisibleSeconds=$result.GraphVisibleSeconds; ImapVisibleSeconds=$result.ImapVisibleSeconds; Checks=$rows; Groups=$result.Groups; Transport=(ConvertTo-PublicTraceSummary $result.Transport $checks.TraceQuery.Status); Quarantine=(ConvertTo-PublicTraceSummary $result.Quarantine); TraceEnabled=[bool]$result.TraceEnabled; Workers=@{} }
     $public.TenantQueue=ConvertTo-PublicTenantQueue $result.TenantQueue $checks.TenantQueueQuery.Status
     $public.EndToEnd = $result.EndToEnd
     $public.ExchangeServices = $result.ExchangeServices
@@ -230,7 +242,7 @@ function Publish-Status {
         if ($result.Workers -and $result.Workers[$role]) { $w=$result.Workers[$role]; $public.Workers[$role]=@{State=$w.State;StartedUtc=(ConvertTo-UtcTimestamp $w.StartedUtc);FinishedUtc=(ConvertTo-UtcTimestamp $w.FinishedUtc);DurationSeconds=(ConvertTo-StatNumber $w.DurationSeconds)} }
     }
     Write-Atomic (Join-Path $StatusDirectory 'status.json') ($public | ConvertTo-Json -Depth 10) -Public
-    $labels = @{ SMTP='SMTP submission'; GraphAuthentication='Graph authentication'; GraphMailAccess='Graph Inbox access'; GraphMail='Graph mail verification'; IMAPAuthentication='IMAP authentication / Inbox'; IMAPMail='IMAP mail visibility'; MailCleanup='Graph mail cleanup'; CalendarCreate='Calendar create'; Calendar='Calendar verify'; CalendarDelete='Calendar delete'; ContactCreate='Contact create'; Contacts='Contact verify'; ContactDelete='Contact delete'; TraceQuery='Message Trace API'; TenantQueueQuery='Tenant-wide pending message query'; TransportPending='Pending / long-pending recipient deliveries'; TransportDelivery='Delivery failure rate'; TransportCoverage='Trace coverage'; TransportDetails='Connector / deferred details'; QuarantineQuery='Quarantine trace API'; QuarantineDisposition='Quarantine / spam-filtered recipient deliveries' }
+    $labels = @{ SMTP='SMTP submission'; GraphAuthentication='Graph authentication'; GraphMailAccess='Graph Inbox access'; GraphMail='Graph mail verification'; IMAPAuthentication='IMAP authentication / Inbox'; IMAPMail='IMAP mail visibility'; MailCleanup='Graph mail cleanup'; CalendarCreate='Calendar create'; Calendar='Calendar verify'; CalendarDelete='Calendar delete'; ContactCreate='Contact create'; Contacts='Contact verify'; ContactDelete='Contact delete'; TraceQuery='Message Trace API'; TenantQueueQuery='Pending queue query'; TransportPending='Pending recipient age'; TransportDelivery='Delivery failure rate'; TransportCoverage='Trace coverage'; TransportDetails='Connector / deferred details'; QuarantineQuery='Quarantine trace API'; QuarantineDisposition='Quarantine / spam-filtered recipient deliveries' }
     $groupsHtml = ($result.Groups | ForEach-Object { Get-GroupHtml $_ $labels }) -join "`n"
     $last = Format-MonitorTime $result.LastSuccessfulUtc $displayZone
     $checked = Format-MonitorTime $result.FinishedUtc $displayZone

@@ -194,6 +194,73 @@ try {
     if ($null -ne (ConvertTo-PublicTenantQueue $queue Failed)) { throw 'Failed queue query published counts.' }
     $queue.WindowStartUtc='2026-12-03T06:00:00Z'
     if ($null -ne (ConvertTo-PublicTenantQueue $queue Passed)) { throw 'Partial date coverage published a tenant total.' }
+    $rolling=@{
+        Scope='Tenant'; Complete=$true; WindowKind='Rolling'; LookbackMinutes=15
+        WindowStartUtc='2026-12-03T06:06:09Z'; WindowEndUtc='2026-12-03T06:21:09Z'; CollectedUtc='2026-12-03T06:23:00Z'
+        Total=5; Pending=2; PendingMessages=1; Failed=1; Delivered=2; DetailCandidates=5; DetailsSampled=2
+        Deferred=1; ConnectorErrors=0; LateDelivered=1; TransportSamples=2; TransportSecondsSum=617.125
+        BaselineKind='PreviousSuccess'; PreviousPendingAssessed=$true; PreviouslyPendingMessages=8; Stuck=1; OldestPendingSeconds=500
+        Cursor='PRIVATE_CURSOR'; RecipientAddress='PRIVATE_RECIPIENT'
+    }
+    $publicRolling=ConvertTo-PublicTraceSummary $rolling Passed
+    if (-not $publicRolling.Complete -or $publicRolling.LookbackMinutes -ne 15 -or $publicRolling.PendingMessages -ne 1 -or
+        $publicRolling.Delivered -ne 2 -or $publicRolling.TransportSecondsSum -ne 617.125) { throw 'Rolling transport measurements changed.' }
+    if (($publicRolling | ConvertTo-Json) -match 'PRIVATE|Cursor|Baseline|Previous|Stuck|Oldest') { throw 'Rolling transport exported obsolete or private fields.' }
+    if ($null -ne (ConvertTo-PublicTraceSummary $rolling Failed)) { throw 'A failed rolling transport query published counters.' }
+    foreach ($invalid in @(
+        @{Complete=$false}, @{Complete='true'}, @{Scope='tenant'}, @{LookbackMinutes='15'}, @{LookbackMinutes=16},
+        @{WindowStartUtc='2026-12-03T06:06:08Z'}, @{WindowEndUtc='2026-12-03T06:21:10Z'},
+        @{WindowStartUtc='2026-12-03T06:06:09.0000001Z'; WindowEndUtc='2026-12-03T06:21:09.0000001Z'},
+        @{CollectedUtc='2026-12-03T06:21:08Z'}, @{Total=4}, @{PendingMessages=3}, @{PendingMessages=0},
+        @{Pending=2.5}, @{Failed='1'}, @{Delivered=$null}, @{DetailsSampled=-1}, @{TransportSecondsSum=[double]::NaN}
+    )) {
+        $broken=$rolling.Clone()
+        foreach ($key in $invalid.Keys) { $broken[$key]=$invalid[$key] }
+        if ($null -ne (ConvertTo-PublicTraceSummary $broken Passed)) { throw "Invalid rolling transport accepted: $($invalid.Keys -join ',')." }
+    }
+    $emptyRolling=$rolling.Clone()
+    foreach ($name in @('Total','Pending','PendingMessages','Failed','Delivered','DetailCandidates','DetailsSampled','Deferred','ConnectorErrors','LateDelivered','TransportSamples','TransportSecondsSum')) { $emptyRolling[$name]=0 }
+    $emptyPublic=ConvertTo-PublicTraceSummary $emptyRolling Passed
+    if (-not $emptyPublic.Complete -or $emptyPublic.Total -ne 0 -or $emptyPublic.PendingMessages -ne 0) { throw 'Measured rolling zero became unavailable.' }
+    $rollingQueue=@{
+        Complete=$true; WindowKind='Rolling'; LookbackMinutes=60
+        WindowStartUtc='2026-12-03T05:21:09Z'; WindowEndUtc='2026-12-03T06:21:09Z'; CollectedUtc='2026-12-03T06:23:00Z'
+        PendingMessages=2; PendingRecipients=3; Stuck=1; StuckAfterMinutes=30; OldestPendingSeconds=3711; AveragePendingSeconds=1700.125
+        RecipientAddress='PRIVATE_RECIPIENT'; InternalPendingRows=@('PRIVATE_ROWS')
+    }
+    $publicQueue=ConvertTo-PublicTenantQueue $rollingQueue Passed
+    if ($publicQueue.LookbackMinutes -ne 60 -or $publicQueue.PendingMessages -ne 2 -or $publicQueue.Stuck -ne 1 -or
+        $publicQueue.OldestPendingSeconds -ne 3711 -or $publicQueue.AveragePendingSeconds -ne 1700.125 -or
+        ($publicQueue | ConvertTo-Json) -match 'PRIVATE|InternalPending') { throw 'Rolling queue counts or ages changed.' }
+    foreach ($invalid in @(
+        @{Complete='true'}, @{Complete=$false}, @{WindowKind='Unknown'}, @{LookbackMinutes='60'}, @{LookbackMinutes=59},
+        @{WindowStartUtc='2026-12-03T05:21:10Z'}, @{WindowEndUtc='2026-12-03T06:21:10Z'}, @{CollectedUtc='2026-12-03T06:21:08Z'},
+        @{WindowStartUtc='2026-12-03T05:21:09.0000001Z'; WindowEndUtc='2026-12-03T06:21:09.0000001Z'},
+        @{PendingMessages=4}, @{PendingMessages=0}, @{PendingRecipients='3'}, @{Stuck=4}, @{Stuck=0.5}, @{StuckAfterMinutes=0},
+        @{OldestPendingSeconds=3711.01}, @{OldestPendingSeconds=$null}, @{OldestPendingSeconds=[double]::PositiveInfinity},
+        @{AveragePendingSeconds=3712}, @{AveragePendingSeconds=-1}, @{AveragePendingSeconds='0'}, @{AveragePendingSeconds=$true}
+    )) {
+        $broken=$rollingQueue.Clone()
+        foreach ($key in $invalid.Keys) { $broken[$key]=$invalid[$key] }
+        if ($null -ne (ConvertTo-PublicTenantQueue $broken Passed)) { throw "Invalid rolling queue accepted: $($invalid.Keys -join ',')." }
+    }
+    foreach ($state in @('Failed','Timeout','Skipped','Pending','')) {
+        if ($null -ne (ConvertTo-PublicTenantQueue $rollingQueue $state)) { throw "Queue measurements published after $state." }
+    }
+    $emptyQueue=$rollingQueue.Clone()
+    $emptyQueue.PendingMessages=0; $emptyQueue.PendingRecipients=0; $emptyQueue.Stuck=0
+    $emptyQueue.OldestPendingSeconds=$null; $emptyQueue.AveragePendingSeconds=$null
+    $emptyPublic=ConvertTo-PublicTenantQueue $emptyQueue Passed
+    if ($emptyPublic.PendingMessages -ne 0 -or -not $emptyPublic.Contains('AveragePendingSeconds') -or
+        $null -ne $emptyPublic.AveragePendingSeconds -or $null -ne $emptyPublic.OldestPendingSeconds) { throw 'An empty queue needs a real zero count and no age measurement.' }
+    $emptyQueue.AveragePendingSeconds=0
+    if ($null -ne (ConvertTo-PublicTenantQueue $emptyQueue Passed)) { throw 'An empty queue cannot publish a measured zero age.' }
+    $zeroAge=$rollingQueue.Clone(); $zeroAge.Stuck=0; $zeroAge.OldestPendingSeconds=0; $zeroAge.AveragePendingSeconds=0
+    if ((ConvertTo-PublicTenantQueue $zeroAge Passed).AveragePendingSeconds -ne 0) { throw 'A measured zero age was lost.' }
+    $current.Transport=$rolling; $current.TenantQueue=$rollingQueue
+    $current.Checks.TraceQuery.Status='Failed'; $current.Checks.TenantQueueQuery.Status='Passed'
+    $export=ConvertTo-PublicStatRun $current
+    if ($null -ne $export.Transport -or $export.TenantQueue.PendingMessages -ne 2) { throw 'Independent query outcomes were conflated.' }
     $legacySummary=ConvertTo-PublicTraceSummary @{Known=2;Observed=0;Pending=0;RecipientAddress='PRIVATE_RECIPIENT'}
     if ($legacySummary.Contains('Scope') -or $legacySummary.Contains('Total') -or $legacySummary.Contains('RecipientAddress') -or
         $legacySummary.Known -ne 2) { throw 'Legacy probe statistics were mixed with tenant activity.' }

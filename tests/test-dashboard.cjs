@@ -3,7 +3,7 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const {failureHistory,failurePage,enableDashboardTabs,tenantQueueReading,tenantQueueHistory,tenantQueueTrend,traceInterval,transportIntervals,intervalDailyPeaks,intervalMetric,intervalMetrics,tenantHour,tenantHours,tenantDailyPeaks,hourlyMetric,tenantMetrics,timestampMillis,localClock,formatTraceRange,shiftDay,scheduleState,historyFor,summarize,categories,keys,coreKeys,observationMax,traceSampleAverage}=require('../lib/status-script.js');
+const {failureHistory,failurePage,enableDashboardTabs,rollingWindow,rollingTransport,rollingTransportHistory,rollingDailyPeaks,rollingMetric,rollingMetrics,tenantQueueReading,tenantQueueHistory,tenantQueueTrend,traceInterval,transportIntervals,intervalDailyPeaks,intervalMetric,intervalMetrics,tenantHour,tenantHours,tenantDailyPeaks,hourlyMetric,tenantMetrics,timestampMillis,localClock,formatTraceRange,shiftDay,scheduleState,historyFor,summarize,categories,keys,coreKeys,observationMax,traceSampleAverage}=require('../lib/status-script.js');
 const settings={StartTime:'07:00',EndTime:'20:00',IntervalMinutes:10,MaxRunSeconds:540};
 const at=s=>new Date(s);
 const state=(now,start,finish)=>scheduleState(at(now),start,finish,settings,900);
@@ -230,6 +230,113 @@ assert.deepEqual(tenantQueueTrend(readQueue,new Map(),10).trend,[14]);
 const afterFailed = tenantQueueReading(queue(pollEnd+3*tenMinutes,15,18),pollAsOf);
 assert.equal(tenantQueueTrend(afterFailed,queueSummary.queues,10).delta,null);
 assert.equal(tenantQueueTrend(afterFailed,queueSummary.queues,10).trend.at(-2),null);
+// Current snapshots use fixed rolling scopes. Overlap is never additive and a
+// historical full scan cannot supply the prior value of a 60-minute queue delta.
+function rolling(end, fields={}) {
+  return {Scope:'Tenant',Complete:true,WindowKind:'Rolling',LookbackMinutes:15,
+    WindowStartUtc:new Date(end-15*60000).toISOString(),WindowEndUtc:new Date(end).toISOString(),
+    CollectedUtc:new Date(end+4000).toISOString(),Total:100,Pending:5,PendingMessages:3,Failed:2,Delivered:93,...fields};
+}
+function rollingQueue(end, fields={}) {
+  return {Complete:true,WindowKind:'Rolling',LookbackMinutes:60,
+    WindowStartUtc:new Date(end-hour).toISOString(),WindowEndUtc:new Date(end).toISOString(),
+    CollectedUtc:new Date(end+4000).toISOString(),PendingMessages:2,PendingRecipients:3,Stuck:1,StuckAfterMinutes:30,
+    OldestPendingSeconds:1800,AveragePendingSeconds:900,...fields};
+}
+const rollA = rolling(pollEnd-tenMinutes), rollB = rolling(pollEnd,{Pending:6,PendingMessages:4,Failed:4,Delivered:90});
+const rollEmpty = rolling(pollEnd+tenMinutes,{Total:0,Pending:0,PendingMessages:0,Failed:0,Delivered:0});
+assert.ok(rollingTransport(rollA,pollAsOf));
+assert.equal(traceInterval(rollA,pollAsOf),null);
+assert.equal(tenantHour(rollA,pollAsOf),null);
+assert.equal(rollingTransport(nextPoll,pollAsOf),null);
+assert.equal(rollingTransport(nextHour,pollAsOf),null);
+for (const fields of [{Complete:false},{Complete:'true'},{Scope:'tenant'},{LookbackMinutes:'15'}, {LookbackMinutes:16},
+  {WindowStartUtc:new Date(pollEnd-15*60000-1000).toISOString()}, {WindowEndUtc:new Date(pollEnd+1000).toISOString()},
+  {WindowStartUtc:'2026-12-04T09:25:02.0000001Z',WindowEndUtc:'2026-12-04T09:40:02.0000001Z'},
+  {CollectedUtc:new Date(pollEnd-1).toISOString()},{CollectedUtc:new Date(pollAsOf+60001).toISOString()},
+  {Total:99},{PendingMessages:7},{PendingMessages:0},{Failed:'4'},{Pending:6.5},{Delivered:NaN}]) {
+  assert.equal(rollingTransport({...rollB,...fields},pollAsOf),null,JSON.stringify(fields));
+}
+assert.ok(rollingWindow({...rollB,CollectedUtc:new Date(pollAsOf+60000).toISOString()},pollAsOf,15));
+const rollingRuns = [
+  run(rollA.WindowEndUtc,{TraceQuery:'Passed'},{Transport:rollA}),
+  run(rollB.WindowEndUtc,{TraceQuery:'Passed'},{Transport:rollB}),
+  run(rollEmpty.WindowEndUtc,{TraceQuery:'Passed'},{Transport:rollEmpty}),
+  run(new Date(pollEnd+2*tenMinutes).toISOString(),{TraceQuery:'Failed'},{Transport:rolling(pollEnd+2*tenMinutes)}),
+];
+const rollingHistory = rollingTransportHistory(rollingRuns,pollAsOf);
+const pendingRolling = rollingMetric(rollingMetrics[0],rollingHistory.get(pollEnd),rollingHistory,10);
+assert.equal(pendingRolling.value,4);
+assert.equal(pendingRolling.delta,1);
+assert.deepEqual(pendingRolling.trend,[3,4]);
+assert.equal(rollingDailyPeaks(rollingHistory).get('2026-12-04').pending,4); // 3 and 4 overlap, never 7.
+assert.equal(rollingMetric(rollingMetrics[1],rollingHistory.get(pollEnd),rollingHistory,10).delta,2);
+assert.equal(rollingMetric(rollingMetrics[0],rollingHistory.get(pollEnd+tenMinutes),rollingHistory,10).value,0);
+assert.equal(rollingMetric(rollingMetrics[1],rollingHistory.get(pollEnd+tenMinutes),rollingHistory,10).value,null);
+assert.equal(rollingHistory.get(pollEnd+2*tenMinutes),null);
+const afterRollFailure = rollingTransport(rolling(pollEnd+3*tenMinutes),pollAsOf);
+assert.equal(rollingMetric(rollingMetrics[0],afterRollFailure,rollingHistory,10).delta,null);
+assert.equal(rollingMetric(rollingMetrics[0],afterRollFailure,rollingHistory,10).trend.at(-2),null);
+const legacyBeforeRolling = rollingTransportHistory([
+  run(rollA.WindowEndUtc,{TraceQuery:'Passed'},{Transport:poll(pollEnd-2*tenMinutes,pollEnd-tenMinutes)}),
+  rollingRuns[1]
+],pollAsOf);
+assert.equal(rollingMetric(rollingMetrics[0],legacyBeforeRolling.get(pollEnd),legacyBeforeRolling,10).delta,null);
+assert.deepEqual(rollingMetric(rollingMetrics[0],legacyBeforeRolling.get(pollEnd),legacyBeforeRolling,10).trend,[null,4]);
+const queueA = rollingQueue(pollEnd-tenMinutes), queueB = rollingQueue(pollEnd,{
+  PendingMessages:1,PendingRecipients:2,Stuck:0,OldestPendingSeconds:600,AveragePendingSeconds:300
+});
+const queueEmpty = rollingQueue(pollEnd+tenMinutes,{
+  PendingMessages:0,PendingRecipients:0,Stuck:0,OldestPendingSeconds:null,AveragePendingSeconds:null
+});
+const queueReading = tenantQueueReading(queueB,pollAsOf);
+assert.equal(queueReading.scope,'Rolling:60');
+assert.equal(queueReading.average,300);
+assert.equal(tenantQueueReading(queueEmpty,pollAsOf).count,0);
+assert.equal(tenantQueueReading(queueEmpty,pollAsOf).average,null);
+assert.equal(tenantQueueReading(rollingQueue(pollEnd,{Stuck:0,OldestPendingSeconds:0,AveragePendingSeconds:0}),pollAsOf).average,0);
+assert.equal(tenantQueueReading({...queueB,OldestPendingSeconds:3604,AveragePendingSeconds:3604},pollAsOf).oldest,3604);
+for (const fields of [{Complete:false},{WindowKind:'Unknown'},{LookbackMinutes:'60'},{LookbackMinutes:59},
+  {WindowStartUtc:new Date(pollEnd-hour+1000).toISOString()}, {PendingMessages:3}, {PendingMessages:0},
+  {WindowStartUtc:'2026-12-04T08:40:02.0000001Z',WindowEndUtc:'2026-12-04T09:40:02.0000001Z'},
+  {PendingRecipients:'2'},{Stuck:3},{Stuck:-1},{StuckAfterMinutes:0},{AveragePendingSeconds:601},
+  {OldestPendingSeconds:3604.01},{OldestPendingSeconds:null},{AveragePendingSeconds:NaN},{AveragePendingSeconds:'0'}]) {
+  assert.equal(tenantQueueReading({...queueB,...fields},pollAsOf),null,JSON.stringify(fields));
+}
+assert.equal(tenantQueueReading({...queueEmpty,AveragePendingSeconds:0},pollAsOf),null);
+const queueNow = tenantQueueHistory([
+  run(queueA.WindowEndUtc,{TenantQueueQuery:'Passed'},{TenantQueue:queueA}),
+  run(queueB.WindowEndUtc,{TenantQueueQuery:'Passed',TraceQuery:'Failed'},{TenantQueue:queueB}),
+  run(queueEmpty.WindowEndUtc,{TenantQueueQuery:'Passed'},{TenantQueue:queueEmpty}),
+],pollAsOf);
+assert.equal(tenantQueueTrend(queueReading,queueNow,10).delta,-1);
+assert.equal(tenantQueueTrend(queueReading,queueNow,10,'oldest').delta,-1200);
+assert.deepEqual(tenantQueueTrend(queueReading,queueNow,10,'average').trend,[900,300]);
+assert.equal(tenantQueueTrend(tenantQueueReading(queueEmpty,pollAsOf),queueNow,10,'average').delta,null);
+assert.equal(tenantQueueTrend(tenantQueueReading(queueEmpty,pollAsOf),queueNow,10,'average').trend.at(-1),null);
+const fullBeforeRolling = tenantQueueHistory([
+  run(queueA.WindowEndUtc,{TenantQueueQuery:'Passed'},{TenantQueue:queue(pollEnd-tenMinutes,2,3)})
+],pollAsOf);
+assert.equal(tenantQueueTrend(queueReading,fullBeforeRolling,10).delta,null);
+assert.deepEqual(tenantQueueTrend(queueReading,fullBeforeRolling,10).trend,[null,1]);
+assert.equal(tenantQueueTrend(readQueue,queueNow,10).delta,null); // Also protect a downgrade to historical scope.
+const currentSummary=historyFor({Runs:[...rollingRuns,
+  run(queueA.WindowEndUtc,{TenantQueueQuery:'Passed'},{TenantQueue:queueA}),
+  run(queueB.WindowEndUtc,{TenantQueueQuery:'Passed'},{TenantQueue:queueB}),
+  run(queueEmpty.WindowEndUtc,{TenantQueueQuery:'Passed'},{TenantQueue:queueEmpty}),
+  run(new Date(pollEnd-2*tenMinutes).toISOString(),{TenantQueueQuery:'Passed'},{TenantQueue:queue(pollEnd-2*tenMinutes,14,18)})
+]},7,new Date(pollAsOf),settings);
+const currentDay=currentSummary.daily.at(-1);
+assert.equal(currentDay.rollingPeaks.pending,4);
+assert.equal(currentDay.rollingPeaks.tenantPending,2); // Max of overlapping queue snapshots, not their sum.
+assert.equal(currentDay.intervalPeaks.tenantPending,14); // Historical full-scan counts remain separately readable.
+assert.equal(currentDay.queueAgePeaks.oldest,1800);
+assert.equal(currentDay.queueAgePeaks.average,900);
+assert.equal(historyFor({Runs:[run(queueEmpty.WindowEndUtc,{TenantQueueQuery:'Passed'},{TenantQueue:queueEmpty})]},
+  7,new Date(pollAsOf),settings).daily.at(-1).queueAgePeaks.average,undefined);
+const midnightEnd=Date.parse('2027-01-01T00:00:00Z');
+assert.ok(tenantQueueReading(rollingQueue(midnightEnd),midnightEnd+60000));
+assert.ok(rollingTransport(rolling(midnightEnd),midnightEnd+60000));
 // Time zones apply to grouping, freshness, and coverage, including skipped/repeated wall slots at DST.
 const ny = {...settings,TimeZone:'America/New_York'};
 const nyFormatter = new Intl.DateTimeFormat('en-GB',{timeZone:ny.TimeZone,hour:'2-digit',minute:'2-digit',hourCycle:'h23',timeZoneName:'shortOffset'});
@@ -384,7 +491,7 @@ assert.equal(tabFixture('#test-help').helpReturn.getAttribute('href'), '#monitor
 tabFixture('#failed-tests').check(3);
 tabFixture('#unknown').check(0);
 
-const chartHeadings = ['Service group performance','Average response time','Failed tests','Transport per run','Hourly quarantine and transport'];
+const chartHeadings = ['Service group performance','Average response time','Failed tests','Rolling transport and queue','Pending queue age','Hourly quarantine and transport'];
 for (const file of ['lib/status-template.html','example-status.html']) {
   const html = fs.readFileSync(path.join(__dirname, '..', file), 'utf8');
   const snapshot = html.match(/<script type="application\/json" id="dashboard-history">([\s\S]*?)<\/script>/);
@@ -440,11 +547,13 @@ for (const file of ['lib/status-template.html','example-status.html']) {
   const cards = Array.from(main.matchAll(/<(?:article|div|section)\b[^>]*class="[^"]*\bchart-panel\b[^"]*"[^>]*>[\s\S]*?<h3[^>]*>([^<]+)<\/h3>/gi), m => m[1]);
   assert.deepEqual(cards, chartHeadings, `${file}: graph order must hold in the document and on mobile`);
   assert.doesNotMatch(main, /id="trace-scope"/);
-  for (const id of ['transport','hourly']) {
+  for (const id of ['transport','queue-age','hourly','interval']) {
     assert.match(main, new RegExp('<div id="' + id + '-chart" class="chart"></div>'));
     assert.match(main, new RegExp('<div id="' + id + '-legend" class="legend" role="group"'));
   }
   assert.match(main, /<details[^>]+id="probe-history" hidden>\s*<summary>Legacy synthetic probes<\/summary>[\s\S]*?id="probe-chart"[\s\S]*?<\/details>/);
+  assert.match(main, /<details[^>]+id="interval-history" hidden>\s*<summary>Historical intervals and full scans<\/summary>[\s\S]*?id="interval-chart"[\s\S]*?<\/details>/);
+  assert.match(main, /id="queue-age-metrics" aria-label="Pending queue ages"/);
   assert.doesNotMatch(main, /Daily data table|id="daily-(?:details|header|rows)"/i);
 }
 console.log('Dashboard arithmetic, dates, service groups, trace gaps, tab navigation, KPI order and graph layout checks passed.');

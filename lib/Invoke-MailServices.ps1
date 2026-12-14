@@ -47,7 +47,7 @@ foreach ($name in (Get-ServiceStatusCheckNames)) {
     $checks[$name] = [ordered]@{ Status = 'Pending'; DurationSeconds = $null; Detail = ''; CheckedUtc = $null }
 }
 $result = [ordered]@{
-    Version = '4.4.5'; RunState = 'Completed'; TestId = $testId; StartedUtc = $started.ToString('o'); FinishedUtc = $null
+    Version = '4.5.0'; RunState = 'Completed'; TestId = $testId; StartedUtc = $started.ToString('o'); FinishedUtc = $null
     Status = 'Failed'; ExitCode = 5; LastSuccessfulUtc = $null; Checks = $checks; Groups = $null
     Subject = $subject; TenantId = $TenantId.ToString('D'); ClientId = $ClientId.ToString('D'); MailboxId = $MailboxId; ImapMailbox = $ImapMailbox
     ExpectedInternetMessageId = $null; ReceivedInternetMessageId = $null
@@ -731,7 +731,7 @@ try {
     # Existing public files are replaced atomically; private log is never published.
     if (-not [IO.File]::Exists($logFile)) { [IO.File]::WriteAllText($logFile,'') }
     Set-UnixOutputMode -Path $logFile -Mode '0600'
-    Write-Log 'BEGIN monitoring run (v4.4.5).'
+    Write-Log 'BEGIN monitoring run (v4.5.0).'
     . (Join-Path $PSScriptRoot 'LogRetention.ps1')
     $historySettings=Get-DashboardSettings $DashboardSettings
     $reportDays=if ($historySettings.StatisticsEnabled) { $historySettings.RetentionDays } else { 30 }
@@ -746,7 +746,7 @@ try {
         try {
             $previous = Get-Content -LiteralPath $latestPath -Raw | ConvertFrom-Json
             # A previous success must refer to the current monitoring target.
-            if ($previous.Version -in @('3.8','3.9','3.9.1','3.9.2','3.9.3','3.9.4','3.10.0','4.0.0','4.1.0','4.1.1','4.2.0','4.2.1','4.2.2','4.2.3','4.2.4','4.3.0','4.4.0','4.4.1','4.4.2','4.4.3','4.4.4','4.4.5') -and $previous.MailboxId -eq $MailboxId -and $previous.ImapMailbox -eq $ImapMailbox) {
+            if ($previous.Version -in @('3.8','3.9','3.9.1','3.9.2','3.9.3','3.9.4','3.10.0','4.0.0','4.1.0','4.1.1','4.2.0','4.2.1','4.2.2','4.2.3','4.2.4','4.3.0','4.4.0','4.4.1','4.4.2','4.4.3','4.4.4','4.4.5','4.5.0') -and $previous.MailboxId -eq $MailboxId -and $previous.ImapMailbox -eq $ImapMailbox) {
                 $result.LastSuccessfulUtc = Get-PreviousServiceSuccess $previous
             } else {
                 Write-Log 'Monitoring version or target changed; previous success not carried forward.'
@@ -780,11 +780,6 @@ try {
         $previousSuccess = $result.LastSuccessfulUtc
         if ($exitCode -eq 0) { $result.LastSuccessfulUtc = $result.FinishedUtc }
         try {
-            $hasPendingState = $result.Transport -is [System.Collections.IDictionary] -and $result.Transport.Contains('InternalPendingRows')
-            if ($hasPendingState) {
-                $pendingRows = @($result.Transport.InternalPendingRows)
-                $result.Transport.Remove('InternalPendingRows')
-            }
             $json = $result | ConvertTo-Json -Depth 10
             Write-Atomic (Join-Path $LogDirectory "$testId.json") $json
             # The complete accepted report supersedes the durable SMTP receipt.
@@ -793,11 +788,6 @@ try {
             }
             Write-Atomic (Join-Path $LogDirectory 'latest.json') $json
             Publish-Status -TemplateRoot $PSScriptRoot -RuntimeSettings $PSBoundParameters
-            # Advance transport independently of mailbox health after the observation is published.
-            if ($hasPendingState -and $result.Transport.WindowKind -eq 'SinceLastRun' -and $result.Transport.Complete -eq $true -and $checks.TraceQuery.Status -eq 'Passed') {
-                try { Save-TransportCursor $result.Transport $pendingRows }
-                catch { Write-Log 'Transport interval checkpoint could not be saved. The next successful poll may repeat observations.' 'WARN' }
-            }
             Write-Log ("END monitoring run: {0}; exit code {1}." -f $result.Status,$exitCode)
         } catch {
             $exitCode=5; $result.ExitCode=5; $result.Status='Failed'; $result.LastSuccessfulUtc=$previousSuccess; $result.Error='Result publication failed.'; Write-Warning $result.Error

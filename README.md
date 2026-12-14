@@ -4,9 +4,9 @@ PowerShell monitoring for SMTP submission and Exchange Online mailbox services. 
 
 [Download the latest release](https://github.com/ellgreco/MailFlow-Monitor/releases/latest) · [Operations guide](docs/OPERATIONS.md) · [Release history](https://github.com/ellgreco/MailFlow-Monitor/releases) · [MIT license](LICENSE)
 
-![MailFlow Monitor dashboard with synthetic data](screenshots/MailFlow-Monitor-v4.4.5-desktop.png)
+![MailFlow Monitor dashboard with synthetic data](screenshots/MailFlow-Monitor-v4.5.0-desktop.png)
 
-The downloadable example HTML includes synthetic history and opens locally in a browser. Its Help guide explains the checks, thresholds and measurements. [Example dashboard](example-status.html) · [Mobile screenshot](screenshots/MailFlow-Monitor-v4.4.5-mobile.png)
+The downloadable example HTML includes synthetic history and opens locally in a browser. Its Help guide explains the checks, thresholds and measurements. [Example dashboard](example-status.html) · [Mobile screenshot](screenshots/MailFlow-Monitor-v4.5.0-mobile.png)
 
 ## What it monitors
 
@@ -14,10 +14,12 @@ The downloadable example HTML includes synthetic history and opens locally in a 
 |---|---|
 | End-to-end mail delivery | Authenticated SMTP submission, then verification of the same probe in the destination Inbox through Graph and IMAP |
 | Exchange Online mailbox services | Graph authentication and Inbox access, IMAP authentication and probe verification, mailbox cleanup, and calendar/contact create–verify–delete operations |
-| Tenant transport, optional | Pending-message totals, new and previously observed pending messages, delivery failures, trace coverage, and sampled connector/deferred events |
+| Tenant transport, optional | Pending-message count and recipient ages for the last hour; delivery failures, pending counts and sampled connector/deferred events for the last 15 minutes |
 | Quarantine activity, optional | Recipient deliveries classified as quarantined or spam-filtered during a complete receipt hour |
 
 **End-to-end status** is Operational when SMTP submission and both readers' verification succeed. **Overall service status** reflects the twelve Exchange Online mailbox checks. The transport and quarantine groups have independent results. The operations guide explains how incomplete, skipped, failed and timed-out checks affect each calculation. [Status definitions](docs/OPERATIONS.md#end-to-end-delivery-and-exchange-service-status)
+
+Queue and transport are rolling snapshots ending at each run start. The queue shows messages received in the last **60 minutes**, with oldest and average pending-recipient age. Transport covers the last **15 minutes**. Each run reads all pages within its configured limit. Restarts and missed runs keep the same window widths. A falling queue count can include messages leaving the one-hour window; it does not by itself prove delivery. Overlapping snapshots are compared as measurements and are never added together as unique traffic totals.
 
 Workers have individual time limits, and an outer watchdog bounds the complete run. The monitor records continuous logs and private run reports, performs retention cleanup, and publishes the latest result after collecting completed or timed-out workers.
 
@@ -75,7 +77,9 @@ Start with the included template and consult the reference for each setting. [Co
 
 ## Upgrade
 
-Extract a new release into a temporary directory, then replace the application scripts, complete `lib/` directory, deployment files and documentation. Use the existing private `config.ini` and retained reports. Validate the configuration before the next scheduled run. The operations guide includes the version-specific upgrade steps. [Upgrade instructions](docs/OPERATIONS.md#1-upgrade-to-445)
+[Version 4.5.0 release notes](docs/RELEASE-4.5.0.md) describe the rolling windows and public measurement changes.
+
+Extract a new release into a temporary directory, then replace the application scripts, complete `lib/` directory, deployment files and documentation. Use the existing private `config.ini` and retained reports. Validate the configuration before the next scheduled run. The operations guide includes the version-specific upgrade steps. [Upgrade instructions](docs/OPERATIONS.md#1-upgrade-to-450)
 
 ## Tests and releases
 

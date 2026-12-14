@@ -93,7 +93,8 @@ try {
     foreach ($expected in @('These values apply to this run.', 'Tenant message tracing is disabled.',
         'pending for 47 minutes or longer', 'at least 14 failed recipient deliveries', 'at least 7%',
         'Samples up to 0 eligible', 'taking 9 minutes or longer', 'grace period of 21 minutes',
-        '6 pages per window and 14 requests', 'token with a reported lifetime of at least 626 s',
+        'with a limit of 6 pages', 'last 15 minutes, ending at the run start', 'last 60 minutes, ending at the run start',
+        'token with a reported lifetime of at least 626 s',
         'Original SMTP Message-ID matching is required', 'poll for up to 580 s', 'interval of 13 s', 'timeout setting is 23 s',
         'SMTP submission has a 19 s timeout', 'SMTP 41 s, Graph Mail 301 s, IMAP 302 s and mail cleanup 51 s',
         'calendar operations share a 71 s', 'contact operations share a separate 72 s',
@@ -103,6 +104,56 @@ try {
     foreach ($path in @($HtmlOutputPath,(Join-Path $StatusDirectory 'status.json'),(Join-Path $StatusDirectory 'stats.json'))) {
         if ([IO.File]::ReadAllText($path) -match 'PRIVATE_(?:MAIL|TRACE)_CREDENTIAL') { throw 'Runtime credentials leaked while rendering the guide.' }
     }
+    if ($customGuide.Contains('nine windows') -or $customGuide.Contains('GUIDE_QUEUE_PAGES')) { throw 'The current guide retained the obsolete queue scan requirement.' }
+    $result.TraceEnabled=$true
+    foreach ($name in @('TraceQuery','TenantQueueQuery','TransportPending','TransportDelivery','TransportCoverage','TransportDetails','QuarantineQuery','QuarantineDisposition')) {
+        $checks[$name]=@{Status='Passed'; DurationSeconds=0.1; Detail='PRIVATE_FIXTURE_ONLY'}
+    }
+    $checks.QuarantineQuery.Status='Skipped'; $checks.QuarantineDisposition.Status='Skipped'
+    $result.Transport=@{
+        Scope='Tenant'; Complete=$true; WindowKind='Rolling'; LookbackMinutes=15
+        WindowStartUtc='2026-12-04T09:44:50Z'; WindowEndUtc='2026-12-04T09:59:50Z'; CollectedUtc='2026-12-04T09:59:55Z'
+        Total=20; Pending=4; PendingMessages=3; Failed=0; Delivered=16
+        BaselineKind='PRIVATE_FIXTURE_ONLY'; PreviouslyPendingMessages=40; Stuck=9
+    }
+    $result.TenantQueue=@{
+        Complete=$true; WindowKind='Rolling'; LookbackMinutes=60
+        WindowStartUtc='2026-12-04T08:59:50Z'; WindowEndUtc='2026-12-04T09:59:50Z'; CollectedUtc='2026-12-04T09:59:55Z'
+        PendingMessages=3; PendingRecipients=4; Stuck=1; StuckAfterMinutes=30; OldestPendingSeconds=1805; AveragePendingSeconds=600
+        RecipientAddress='PRIVATE_FIXTURE_ONLY'
+    }
+    $result.Groups=@(Get-ServiceGroups)
+    Publish-Status -TemplateRoot $lib -RuntimeSettings $runtime
+    $rollingHtml=[IO.File]::ReadAllText($HtmlOutputPath)
+    $published=Get-Content (Join-Path $StatusDirectory 'status.json') -Raw | ConvertFrom-Json -AsHashtable
+    $latest=([regex]::Match($rollingHtml,'<script type="application/json" id="trace-latest">([^<]*)</script>')).Groups[1].Value | ConvertFrom-Json -AsHashtable
+    if ($published.Transport.WindowKind -ne 'Rolling' -or $published.Transport.LookbackMinutes -ne 15 -or
+        $published.Transport.Contains('BaselineKind') -or $published.Transport.Contains('Stuck') -or $published.Transport.Contains('PreviouslyPendingMessages') -or
+        $latest.TenantQueue.LookbackMinutes -ne 60 -or $latest.TenantQueue.OldestPendingSeconds -ne 1805 -or
+        $latest.TenantQueue.AveragePendingSeconds -ne 600 -or $rollingHtml.Contains('PRIVATE_FIXTURE_ONLY')) { throw 'Rolling public export lost scope, ages or privacy.' }
+    foreach ($id in @('queue-age-chart','queue-age-metrics','interval-history')) {
+        if ($rollingHtml -notmatch ('id="'+$id+'"')) { throw "Missing rolling or historical display: $id" }
+    }
+    $checks.TraceQuery.Status='Failed'; $checks.TransportPending.Status='Failed'
+    $result.Groups=@(Get-ServiceGroups)
+    Publish-Status -TemplateRoot $lib
+    $published=Get-Content (Join-Path $StatusDirectory 'status.json') -Raw | ConvertFrom-Json -AsHashtable
+    if ($null -ne $published.Transport -or $published.TenantQueue.PendingMessages -ne 3 -or
+        ($published.Groups | Where-Object Id -eq 'Transport').Status -ne 'Degraded') { throw 'Independent queue failure was hidden by transport query failure.' }
+    $checks.TraceQuery.Status='Passed'; $checks.TenantQueueQuery.Status='Timeout'; $checks.TransportPending.Status='Skipped'
+    $result.Groups=@(Get-ServiceGroups)
+    Publish-Status -TemplateRoot $lib
+    $published=Get-Content (Join-Path $StatusDirectory 'status.json') -Raw | ConvertFrom-Json -AsHashtable
+    if ($null -ne $published.TenantQueue -or -not $published.Transport.Complete -or
+        $published.Checks.TransportPending.Reason -ne 'Pending queue data unavailable.' -or
+        ($published.Groups | Where-Object Id -eq 'Transport').Status -ne 'Unknown') { throw 'Queue unavailability was replaced by transport counts or an incorrect prerequisite.' }
+    $checks.TenantQueueQuery.Status='Passed'; $result.TenantQueue.Complete=$false
+    if ((Get-PublicTraceSkipReason 'TransportPending') -ne 'Pending queue collection incomplete.') { throw 'Invalid queue scope was not explained.' }
+    $result.Transport=$null; $result.TenantQueue=$null; $checks.TenantQueueQuery.Status='Failed'
+    if ((Get-PublicTraceSkipReason 'TransportPending') -ne 'Pending queue data unavailable.') { throw 'Missing independent snapshots used the wrong pending prerequisite.' }
+    foreach ($name in @('TraceQuery','TenantQueueQuery','TransportPending','TransportDelivery','TransportCoverage','TransportDetails','QuarantineQuery','QuarantineDisposition')) { $checks.Remove($name) }
+    $result.TraceEnabled=$false
+    $result.Groups=@(Get-ServiceGroups)
     $DashboardSettings.Branding = @{
         Name = 'Example & Co'; Description = 'Ops <EU>'; PageTitle = 'Status {{VERSION}}'
         FooterText = 'Mail </script><x-brand-fixture>'; LogoPath = '/assets/mailflow.svg'

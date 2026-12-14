@@ -62,8 +62,91 @@ function ConvertTo-StatNumber($Value) {
     try { $number=[double]$Value; if ([double]::IsFinite($number) -and $number -ge 0 -and $number -le 86400) { return [math]::Round($number,3) } } catch {}
     return $null
 }
+function ConvertTo-PublicCount($Value) {
+    if ($null -eq $Value -or $Value -is [string] -or $Value -is [bool]) { return $null }
+    try {
+        $number=[double]$Value
+        if ([double]::IsFinite($number) -and $number -ge 0 -and $number -le 1000000000 -and $number -eq [math]::Truncate($number)) {
+            return [long]$number
+        }
+    } catch {}
+    return $null
+}
+function ConvertTo-PublicRollingWindow($Value,[int]$Minutes) {
+    if ($Value.WindowKind -cne 'Rolling' -or $Value.Complete -isnot [bool] -or -not $Value.Complete -or
+        (ConvertTo-PublicCount $Value.LookbackMinutes) -ne $Minutes) { return $null }
+    try {
+        $safe=[ordered]@{Complete=$true; WindowKind='Rolling'; LookbackMinutes=$Minutes}
+        foreach ($name in @('WindowStartUtc','WindowEndUtc','CollectedUtc')) {
+            $safe[$name]=ConvertTo-UtcTimestamp $Value.$name
+            if (-not $safe[$name]) { return $null }
+        }
+        $start=[datetimeoffset]::Parse($safe.WindowStartUtc)
+        $end=[datetimeoffset]::Parse($safe.WindowEndUtc)
+        if ($end.UtcTicks % [TimeSpan]::TicksPerSecond -ne 0 -or $start -ne $end.AddMinutes(-$Minutes) -or
+            [datetimeoffset]::Parse($safe.CollectedUtc) -lt $end) { return $null }
+        return $safe
+    } catch { return $null }
+}
+function ConvertTo-PublicRollingTransport($Value) {
+    if ($Value.Scope -cne 'Tenant') { return $null }
+    $window=ConvertTo-PublicRollingWindow $Value 15
+    if (-not $window) { return $null }
+    $safe=[ordered]@{Scope='Tenant'}
+    foreach ($key in $window.Keys) { $safe[$key]=$window[$key] }
+    foreach ($name in @('Total','Pending','PendingMessages','Failed','Delivered')) {
+        $safe[$name]=ConvertTo-PublicCount $Value.$name
+        if ($null -eq $safe[$name]) { return $null }
+    }
+    if ($safe.PendingMessages -gt $safe.Pending -or ($safe.PendingMessages -eq 0) -ne ($safe.Pending -eq 0) -or
+        $safe.Pending + $safe.Failed + $safe.Delivered -gt $safe.Total) { return $null }
+    foreach ($name in @('DetailCandidates','DetailsSampled','Deferred','ConnectorErrors','LateDelivered','TransportSamples')) {
+        if ($null -eq $Value.$name) { continue }
+        $safe[$name]=ConvertTo-PublicCount $Value.$name
+        if ($null -eq $safe[$name]) { return $null }
+    }
+    if ($null -ne $Value.TransportSecondsSum) {
+        if ($Value.TransportSecondsSum -is [string] -or $Value.TransportSecondsSum -is [bool]) { return $null }
+        try {
+            $seconds=[double]$Value.TransportSecondsSum
+            if (-not [double]::IsFinite($seconds) -or $seconds -lt 0 -or $seconds -gt 1000000000) { return $null }
+            $safe.TransportSecondsSum=$seconds
+        } catch { return $null }
+    }
+    return $safe
+}
 function ConvertTo-PublicTenantQueue($Value,[string]$QueryStatus) {
     if ($QueryStatus -ne 'Passed' -or $Value.Complete -isnot [bool] -or -not $Value.Complete) { return $null }
+    if ($Value.WindowKind -ceq 'Rolling') {
+        $safe=ConvertTo-PublicRollingWindow $Value 60
+        if (-not $safe) { return $null }
+        foreach ($name in @('PendingMessages','PendingRecipients','Stuck','StuckAfterMinutes')) {
+            $safe[$name]=ConvertTo-PublicCount $Value.$name
+            if ($null -eq $safe[$name]) { return $null }
+        }
+        if ($safe.PendingMessages -gt $safe.PendingRecipients -or ($safe.PendingMessages -eq 0) -ne ($safe.PendingRecipients -eq 0) -or
+            $safe.Stuck -gt $safe.PendingRecipients -or $safe.StuckAfterMinutes -lt 1) { return $null }
+        $maxAge=([datetimeoffset]::Parse($safe.CollectedUtc)-[datetimeoffset]::Parse($safe.WindowStartUtc)).TotalSeconds
+        foreach ($name in @('OldestPendingSeconds','AveragePendingSeconds')) {
+            $safe[$name]=$null
+            if ($safe.PendingRecipients -eq 0) {
+                if ($null -ne $Value.$name) { return $null }
+            } else {
+                $age=$Value.$name
+                if ($null -eq $age -or $age -is [string] -or $age -is [bool]) { return $null }
+                try {
+                    $seconds=[double]$age
+                    # The collector rounds ages to milliseconds after measuring every recipient at one instant.
+                    if (-not [double]::IsFinite($seconds) -or $seconds -lt 0 -or $seconds -gt $maxAge+0.001) { return $null }
+                    $safe[$name]=[math]::Round($seconds,3)
+                } catch { return $null }
+            }
+        }
+        if ($safe.AveragePendingSeconds -gt $safe.OldestPendingSeconds) { return $null }
+        return $safe
+    }
+    # Saved reports from older versions used a full trace-retention scan.
+    if ($Value.WindowKind -or $null -ne $Value.LookbackMinutes) { return $null }
     try {
         $safe=[ordered]@{Complete=$true}
         foreach ($name in @('WindowStartUtc','WindowEndUtc','CollectedUtc')) {
@@ -84,8 +167,12 @@ function ConvertTo-PublicTenantQueue($Value,[string]$QueryStatus) {
         return $safe
     } catch { return $null }
 }
-function ConvertTo-PublicTraceSummary($Value) {
+function ConvertTo-PublicTraceSummary($Value,[string]$QueryStatus) {
     if (-not $Value) { return $null }
+    if ($Value.WindowKind -ceq 'Rolling') {
+        if ($PSBoundParameters.ContainsKey('QueryStatus') -and $QueryStatus -ne 'Passed') { return $null }
+        return ConvertTo-PublicRollingTransport $Value
+    }
     $safe=[ordered]@{}
     $fields = @('Known','Observed','Pending','Stuck','OldestPendingSeconds','Failed','Delivered','Quarantined','FilteredAsSpam','AwaitingTrace','MissingTrace','UnresolvedMissing','Other','Deferred','ConnectorErrors','DetailsSampled','DetailCandidates','LateDelivered','DeliveryDetails','TransportSamples','TransportSecondsSum','Ambiguous','LookbackHours')
     if ($Value.Scope -eq 'Tenant') {
@@ -214,7 +301,7 @@ function ConvertTo-PublicStatRun($Report) {
         DeliverySeconds=(ConvertTo-StatNumber $Report.DeliverySeconds)
         GraphVisibleSeconds=(ConvertTo-StatNumber $Report.GraphVisibleSeconds)
         ImapVisibleSeconds=(ConvertTo-StatNumber $Report.ImapVisibleSeconds)
-        Transport=(ConvertTo-PublicTraceSummary $Report.Transport); Quarantine=(ConvertTo-PublicTraceSummary $Report.Quarantine)
+        Transport=(ConvertTo-PublicTraceSummary $Report.Transport $Report.Checks.TraceQuery.Status); Quarantine=(ConvertTo-PublicTraceSummary $Report.Quarantine)
         TenantQueue=(ConvertTo-PublicTenantQueue $Report.TenantQueue $Report.Checks.TenantQueueQuery.Status)
     }
 }
@@ -261,7 +348,7 @@ function Get-StatisticsHistory {
             # those compatible v3.8+ reports. Current reports additionally check IDs.
             if ($report.TenantId -and $CurrentReport.TenantId -and $report.TenantId -ne $CurrentReport.TenantId) { continue }
             if ($report.ClientId -and $CurrentReport.ClientId -and $report.ClientId -ne $CurrentReport.ClientId) { continue }
-            if ($source.File -and ([version]$report.Version -lt [version]'3.8' -or [version]$report.Version -gt [version]'4.4.5')) { continue }
+            if ($source.File -and ([version]$report.Version -lt [version]'3.8' -or [version]$report.Version -gt [version]'4.5.0')) { continue }
             $start=[datetimeoffset]::Parse((ConvertTo-UtcTimestamp $report.StartedUtc))
             $finish=[datetimeoffset]::Parse((ConvertTo-UtcTimestamp $report.FinishedUtc))
             if ($start -lt $cutoff -or $start -gt $Now.AddMinutes(1)) { continue }

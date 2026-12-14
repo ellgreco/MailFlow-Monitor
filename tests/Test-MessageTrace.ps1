@@ -1,361 +1,456 @@
 #Requires -Version 7.2
-# Tenant list, deduplication, hour boundaries, pagination, and sample integrity.
+# Offline rolling-window, aggregation, pagination, deadline and privacy regressions.
 $ErrorActionPreference='Stop'
 . (Join-Path $PSScriptRoot '../lib/MessageTrace.ps1')
 . (Join-Path $PSScriptRoot '../lib/StatusPublication.ps1')
-$now=[datetimeoffset]'2026-12-06T10:36:30Z'
-$window=Get-TenantTraceWindow $now 30
-if ($window.Start -ne [datetimeoffset]'2026-12-06T09:00:00Z' -or $window.End -ne [datetimeoffset]'2026-12-06T10:00:00Z') { throw 'Wrong mature UTC observation hour.' }
-$offsetWindow=Get-TenantTraceWindow ([datetimeoffset]'2026-12-06T04:36:30-06:00') 30
-if ($offsetWindow.Start.Offset -ne [timespan]::Zero -or $offsetWindow.Start -ne $window.Start) { throw 'Wrong offset normalization.' }
-$TraceSettings=@{ClientId=[guid]::NewGuid(); MaxPages=2; MaxDetails=2; StuckAfterMinutes=30; LateAfterMinutes=5; VisibilityGraceMinutes=30; FailureWarningMinCount=5; FailureRateWarningPercent=5}
-$DashboardSettings=@{IntervalMinutes=10}
-$TenantId=[guid]::NewGuid()
-$script:queueEvents=[Collections.Generic.List[object]]::new()
-function Write-Diagnostic($Service,$Stage,$Code,$Data,$Level) {
-    if ($Service -eq 'TenantQueue') { $script:queueEvents.Add(@{Code=$Code; Details=$Data}) }
+
+function Assert($Condition,[string]$Message) { if (-not $Condition) { throw $Message } }
+function Assert-Throws([scriptblock]$Action,[string]$Message) {
+    $failed=$false
+    try { $null=& $Action } catch { $failed=$true }
+    Assert $failed $Message
 }
 function New-FixtureRow($Id,$Recipient,$Status,$Time) {
-    @{id=$Id;recipientAddress=$Recipient;status=$Status;receivedDateTime=$Time;subject='non-monitor email'}
+    @{id=$Id;recipientAddress=$Recipient;status=$Status;receivedDateTime=$Time;subject='synthetic tenant message'}
 }
-$multi=[guid]::NewGuid().ToString('D')
-$r1=New-FixtureRow $multi "one+box@example.org" 'pending' '2026-12-06T09:02:30Z'
-$r2=New-FixtureRow $multi "o'brien@example.org" 'failed' '2026-12-06T09:03:30Z'
-$r3=New-FixtureRow ([guid]::NewGuid().ToString()) 'three@example.org' 'quarantined' '2026-12-06T09:04:30Z'
-$r4=New-FixtureRow ([guid]::NewGuid().ToString()) 'four@example.org' 'filteredAsSpam' '2026-12-06T09:00:00Z'
-$r5=New-FixtureRow ([guid]::NewGuid().ToString()) 'five@example.org' 'pending' '2026-12-06T10:00:00Z'
-$next='https://graph.microsoft.com/v1.0/admin/exchange/tracing/messageTraces?$skipToken=fixture'
-$first=@{value=@($r1,$r2);'@odata.nextLink'=$next}
-$second=@{value=@($r1,$r3,$r4,$r5)}
-$script:responseMode='List'
-$script:requests=[Collections.Generic.List[string]]::new()
-function Invoke-TraceGet($Uri,$Token,$Service) {
-    $script:requests.Add($Uri)
-    switch ($script:responseMode) {
-        'List' { if ($Uri -eq $next) { return $second }; return $first }
-        'Empty' { return @{value=@()} }
-        'Invalid' {return @{value=@{status='pending'}}}
-        'DetailError' { if ($script:requests.Count -gt 1) { throw 'fixture' };return @{value=@(@{event='Defer';description='TLS negotiation failed'})} }
-        'Detail' {return @{value=@(@{event='Defer';description='TLS negotiation failed'})}}
-        'WorkerDetailError' {
-            if ($Uri -match 'getDetailsByRecipient') {throw 'fixture'}
-            if ($Service -eq 'Quarantine') {return @{value=@($r1,$r2,$r3,$r4)}}
-            return @{value=@($script:pollRows)}
-        }
-        'WorkerThreshold' { return @{value=$script:manyRows} }
-        'Recovery' {
-            $filter = [uri]::UnescapeDataString($Uri)
-            if ($filter -match "status eq 'pending'") { return @{value=@($script:oldResetRow)} }
-            if ($filter -match 'ge 2026-12-06T10:00:00Z') { return @{value=@(); '@odata.nextLink'=$next} }
-            return @{value=@($script:pollRows)}
-        }
-        'AlwaysMore' { return @{value=@(); '@odata.nextLink'=$next} }
-        {$_ -in 'Carry','CarryError','CarryCap','Expiry'} {
-            if ([uri]::UnescapeDataString($Uri) -match "status eq 'pending'") {
-                if ($script:responseMode -eq 'CarryError') { throw 'fixture previous list failed' }
-                if ($script:responseMode -eq 'CarryCap') { return @{value=@(); '@odata.nextLink'=$next} }
-                if ($script:responseMode -eq 'Expiry') { return @{value=@($script:pollRows[1])} }
-                return @{value=@($script:pollRows[0],$script:untrackedOld)}
-            }
-            return @{value=@($script:newPending)}
-        }
-        {$_ -in 'QueuePages','QueueSliceFailure','QueueOverBudget'} {
-            if ($Service -ne 'TenantQueue') { throw 'Unexpected queue worker identity.' }
-            if ($Uri -eq $next) {
-                if ($script:responseMode -eq 'QueueOverBudget') { return @{value=@()} }
-                return @{value=@($queueOld)}
-            }
-            $filter=[uri]::UnescapeDataString($Uri)
-            if ($filter -notmatch "status eq 'pending'") { throw 'Tenant queue read an unfiltered receipt range.' }
-            if ($script:responseMode -eq 'QueueOverBudget') { return @{value=@(); '@odata.nextLink'=$next} }
-            if ($filter -match 'ge 2026-09-08T00:00:00Z') { return @{value=@($queueOld,$queueBoundary); '@odata.nextLink'=$next} }
-            if ($filter -match 'ge 2026-09-18T00:00:00Z') { return @{value=@($queueBoundary)} }
-            if ($filter -match 'le 2026-12-06T10:20:00Z') {
-                if ($script:responseMode -eq 'QueueSliceFailure') { throw 'fixture last queue range failed' }
-                return @{value=@($queueNew,$queueAtEnd)}
-            }
-            return @{value=@()}
-        }
-        'Error' { throw 'fixture HTTP error' }
-    }
-    throw 'Unexpected fixture mode.'
+function Assert-TraceFilter($Uri,[datetimeoffset]$Start,[datetimeoffset]$End,[bool]$Pending) {
+    $filter='receivedDateTime ge '+$Start.ToString('yyyy-MM-ddTHH:mm:ssZ')+' and receivedDateTime le '+$End.ToString('yyyy-MM-ddTHH:mm:ssZ')
+    if ($Pending) { $filter+=" and status eq 'pending'" }
+    $expected='https://graph.microsoft.com/v1.0/admin/exchange/tracing/messageTraces?$top=5000&$filter='+$filter
+    Assert ([uri]::UnescapeDataString($Uri) -ceq $expected) 'Receipt filter, page size or tenant-wide scope changed.'
 }
-$rows=Get-TenantTraceRows $window token Transport
-if ($rows.Count -ne 4 -or $script:requests.Count -ne 2) {throw 'Missing or double-counted recipient deliveries.'}
-$filter=[uri]::UnescapeDataString($script:requests[0])
-if ($filter -match 'subject|senderAddress|recipientAddress|mailflow' -or $filter -notmatch 'receivedDateTime ge 2026-12-06T09:00:00Z and receivedDateTime le 2026-12-06T10:00:00Z') {throw 'Incorrect tenant-wide query.'}
-$summary=Get-TenantTraceSummary Transport $window $rows $now
-if ($summary.Scope -ne 'Tenant' -or -not $summary.Complete -or $summary.Pending -ne 1 -or $summary.Stuck -ne 1 -or $summary.OldestPendingSeconds -ne 5640 -or $summary.Failed -ne 1 -or $null -ne $summary.ConnectorErrors) {throw 'Wrong transport aggregation.'}
-$q=Get-TenantTraceSummary Quarantine $window $rows $now
-if ($q.Total -ne 4 -or $q.Quarantined -ne 1 -or $q.FilteredAsSpam -ne 1) {throw 'Wrong quarantine dispositions.'}
-if (($summary|ConvertTo-Json -Compress) -match 'example.org|non-monitor|one\+box' -or ($q|ConvertTo-Json -Compress) -match 'example.org|non-monitor') {throw 'Tenant data leaked from aggregate.'}
-function Assert-ListFailure {
-    $failed=$false
-    try {$null=Get-TenantTraceRows $window token Transport} catch {$failed=$true}
-    if (-not $failed) {throw 'Incomplete result should never publish a zero or partial aggregate.'}
+function Assert-PrivateAggregate($Aggregate) {
+    Assert (($Aggregate|ConvertTo-Json -Depth 8 -Compress) -notmatch 'example\.org|synthetic tenant|TraceId|recipientAddress') 'Private trace rows escaped the aggregate.'
 }
-$TraceSettings.MaxPages=1; Assert-ListFailure; $TraceSettings.MaxPages=2
-$second['@odata.nextLink']=$next; Assert-ListFailure; $second.Remove('@odata.nextLink')
-$script:responseMode='Invalid'; Assert-ListFailure
-$script:responseMode='Detail';$script:requests.Clear()
-$sample=Get-TenantDetailSample $rows token
-if ($sample.DetailsSampled -ne 2 -or $sample.ConnectorErrors -ne 2 -or $sample.Deferred -ne 2 -or $script:requests.Count -ne 2 -or
-    -not ($script:requests -match "o(%27|'){2}brien%40example.org") -or -not ($script:requests -match 'one%2Bbox%40example.org')) {throw 'Incorrect detail sampling or recipient escaping.'}
-$script:responseMode='DetailError'; $script:requests.Clear()
-$partial=$null;$failed=$false
-try { $partial=Get-TenantDetailSample $rows token }catch{ $failed=$true }
-if (-not $failed -or $null -ne $partial) { throw 'Exported partial detail sample.' }
 
+$TraceSettings=@{ClientId=[guid]::NewGuid();MaxPages=2;MaxDetails=2;StuckAfterMinutes=30;LateAfterMinutes=5;VisibilityGraceMinutes=30;FailureWarningMinCount=5;FailureRateWarningPercent=5}
+$DashboardSettings=@{IntervalMinutes=10}
+$TenantId=[guid]::NewGuid()
+$RequestTimeoutSeconds=20
+$WorkerLimits=@{TenantQueue=120}
+$script:requests=[Collections.Generic.List[string]]::new()
+$script:queueEvents=[Collections.Generic.List[object]]::new()
 $script:actualChecks=@{}
+$script:tokenTimeout=$false
+function Write-Diagnostic($Service,$Stage,$Code,$Data,$Level) {
+    if ($Service -eq 'TenantQueue') { $script:queueEvents.Add(@{Code=$Code;Details=$Data;Utc=[datetimeoffset]::UtcNow}) }
+}
 function Set-Check($Name,$State,$Detail,$Seconds) { $script:actualChecks[$Name]=$State }
 function Write-FailureDiagnostic($Kind,$Stage,$Record) {}
 function Get-AppToken {
-    if ($script:responseMode -eq 'QueueTokenTimeout') {
-        throw [TimeoutException]::new('fixture token deadline')
-    }
-    return 'fixture'
+    $script:tokenCalls++
+    if ($script:tokenTimeout) { throw [TimeoutException]::new('Fixture token deadline.') }
+    return 'offline-token'
 }
 function Get-Elapsed { return 0.1 }
+function Invoke-TraceGet($Uri,$Token,$Service) {
+    $script:requests.Add($Uri)
+    switch ($script:responseMode) {
+        'Empty' { return @{value=@()} }
+        'Pages' {
+            $index=$script:requests.Count-1
+            if ($index -ge $script:pages.Count) { throw 'Unexpected fixture page.' }
+            return $script:pages[$index]
+        }
+        'Invalid' { return @{value=@{status='pending'}} }
+        'Detail' { return @{value=@(@{event='Defer';description='TLS negotiation failed'})} }
+        'DetailError' {
+            if ($script:requests.Count -gt 1) { throw 'Fixture detail request failed.' }
+            return @{value=@(@{event='Defer';description='TLS negotiation failed'})}
+        }
+        'WorkerDetailError' {
+            if ($Uri -match 'getDetailsByRecipient') { throw 'Fixture detail request failed.' }
+            if ($Service -eq 'Quarantine') { return @{value=$script:quarantineRows} }
+            return @{value=$script:transportRows}
+        }
+        'LaterPageError' {
+            if ($script:requests.Count -gt 1) { throw 'Fixture later page failed.' }
+            return $script:pages[0]
+        }
+        'Error' { throw 'Fixture list request failed.' }
+    }
+    throw 'Unexpected fixture mode.'
+}
+
+# Quarantine keeps its independent mature UTC hour.
+$now=[datetimeoffset]'2026-12-06T10:36:30Z'
+$quarantineWindow=Get-TenantTraceWindow $now 30
+Assert ($quarantineWindow.Start -eq [datetimeoffset]'2026-12-06T09:00:00Z' -and $quarantineWindow.End -eq [datetimeoffset]'2026-12-06T10:00:00Z') 'Wrong mature quarantine hour.'
+$offsetWindow=Get-TenantTraceWindow ([datetimeoffset]'2026-12-06T04:36:30-06:00') 30
+Assert ($offsetWindow.Start.Offset -eq [timespan]::Zero -and $offsetWindow.Start -eq $quarantineWindow.Start) 'Quarantine offset normalization failed.'
+$script:quarantineRows=@(
+    (New-FixtureRow 'quarantine-1' 'one@example.org' pending '2026-12-06T09:02:30Z')
+    (New-FixtureRow 'quarantine-2' 'two@example.org' failed '2026-12-06T09:03:30Z')
+    (New-FixtureRow 'quarantine-3' 'three@example.org' quarantined '2026-12-06T09:04:30Z')
+    (New-FixtureRow 'quarantine-4' 'four@example.org' filteredAsSpam '2026-12-06T09:00:00Z')
+)
+$qRows=@{}
+Add-TracePageRows $qRows $quarantineWindow @{value=$script:quarantineRows} $false
+$quarantine=Get-TenantTraceSummary Quarantine $quarantineWindow $qRows $now
+Assert ($quarantine.Total -eq 4 -and $quarantine.Quarantined -eq 1 -and $quarantine.FilteredAsSpam -eq 1 -and -not $quarantine.WindowKind) 'Quarantine dispositions or scope changed.'
+Assert-PrivateAggregate $quarantine
+
+# Explicit offsets cover both sides of daylight-saving changes and UTC midnight.
+$boundaryCases=@(
+    @{Run='2026-12-06T10:20:00.9871234Z';End='2026-12-06T10:20:00Z'}
+    @{Run='2026-12-06T04:20:00.9871234-06:00';End='2026-12-06T10:20:00Z'}
+    @{Run='2027-01-01T00:05:00.9999999Z';End='2027-01-01T00:05:00Z'}
+    @{Run='2026-03-29T03:05:00.1234567+02:00';End='2026-03-29T01:05:00Z'}
+    @{Run='2026-10-25T02:05:00.1234567+02:00';End='2026-10-25T00:05:00Z'}
+    @{Run='2026-10-25T02:05:00.1234567+01:00';End='2026-10-25T01:05:00Z'}
+)
+foreach ($case in $boundaryCases) {
+    $expectedEnd=[datetimeoffset]$case.End
+    $window=Get-TransportTraceWindow ([datetimeoffset]$case.Run)
+    Assert ($window.End -eq $expectedEnd -and $window.Start -eq $expectedEnd.AddMinutes(-15) -and
+        $window.End.Offset -eq [timespan]::Zero -and $window.Start.Offset -eq [timespan]::Zero -and
+        $window.WindowKind -eq 'Rolling' -and $window.LookbackMinutes -eq 15) 'Transport is not a fixed fifteen-minute UTC window.'
+}
+
+$pollStart=[datetimeoffset]'2026-12-06T10:20:00.9871234Z'
+$window=Get-TransportTraceWindow $pollStart
+$multi='fanout-message'
+$pending=New-FixtureRow $multi 'one+box@example.org' pending '2026-12-06T10:12:00Z'
+$atStart=New-FixtureRow $multi 'second@example.org' pending '2026-12-06T10:05:00Z'
+$failed=New-FixtureRow 'failed-message' "o'brien@example.org" failed '2026-12-06T10:13:00Z'
+$delivered=New-FixtureRow 'delivered-message' 'third@example.org' delivered '2026-12-06T10:19:59.999Z'
+$atEnd=New-FixtureRow 'next-message' 'next@example.org' pending '2026-12-06T10:20:00Z'
+$script:transportRows=@($pending,$atStart,$pending,$failed,$delivered,$atEnd)
+$next='https://graph.microsoft.com/v1.0/admin/exchange/tracing/messageTraces?$skipToken=fixture-2'
+$third='https://graph.microsoft.com/v1.0/admin/exchange/tracing/messageTraces?$skipToken=fixture-3'
+$first=@{value=@($pending,$atStart);'@odata.nextLink'=$next}
+$second=@{value=@($pending,$failed,$delivered,$atEnd)}
+$script:responseMode='Pages';$script:pages=@($first,$second);$script:requests.Clear()
+$rows=Get-TenantTraceRows $window token Transport
+Assert ($rows.Count -eq 4 -and $script:requests.Count -eq 2) 'Start inclusion, end exclusion, recipient fan-out or deduplication failed.'
+Assert-TraceFilter $script:requests[0] ([datetimeoffset]'2026-12-06T10:05:00Z') ([datetimeoffset]'2026-12-06T10:20:00Z') $false
+$summary=Get-TenantTraceSummary Transport $window $rows $now
+Assert ($summary.Scope -eq 'Tenant' -and $summary.Complete -and $summary.Total -eq 4 -and $summary.Pending -eq 2 -and
+    $summary.PendingMessages -eq 1 -and $summary.Failed -eq 1 -and $summary.Delivered -eq 1 -and
+    $summary.WindowKind -eq 'Rolling' -and $summary.LookbackMinutes -eq 15 -and $summary.DetailCandidates -eq 4 -and
+    $null -eq $summary.ConnectorErrors) 'Wrong transport aggregate.'
+Assert (@($summary.Keys | Where-Object { $_ -match 'Previous|Baseline|Cursor|ObservedPending|InternalPending|Gap|Stuck|PendingSeconds' }).Count -eq 0) 'Transport retained checkpoint or queue-age fields.'
+Assert-PrivateAggregate $summary
+
+$TraceSettings.MaxPages=1;$script:requests.Clear()
+Assert-Throws {Get-TenantTraceRows $window token Transport} 'A page cap returned partial transport counts.'
+Assert ($script:requests.Count -eq 1) 'Transport exceeded its page budget.'
+$TraceSettings.MaxPages=2;$second['@odata.nextLink']=$next;$script:requests.Clear()
+Assert-Throws {Get-TenantTraceRows $window token Transport} 'Repeated continuation was accepted.'
+$second.Remove('@odata.nextLink')
+$script:responseMode='Invalid';$script:requests.Clear()
+Assert-Throws {Get-TenantTraceRows $window token Transport} 'A non-array response was accepted.'
+foreach ($badRow in @(
+    (New-FixtureRow 'too-old' 'old@example.org' pending '2026-12-06T10:04:59.9999999Z')
+    (New-FixtureRow 'too-new' 'new@example.org' pending '2026-12-06T10:20:00.0000001Z')
+    (New-FixtureRow $multi 'one+box@example.org' delivered '2026-12-06T10:12:00Z')
+    (New-FixtureRow $multi 'one+box@example.org' pending '2026-12-06T10:12:01Z')
+)) {
+    $script:responseMode='Pages';$script:pages=@(@{value=@($pending,$badRow)});$script:requests.Clear()
+    Assert-Throws {Get-TenantTraceRows $window token Transport} 'An out-of-window or conflicting row was counted.'
+}
+$script:responseMode='Detail';$script:requests.Clear()
+$sample=Get-TenantDetailSample $rows token
+Assert ($sample.DetailsSampled -eq 2 -and $sample.ConnectorErrors -eq 2 -and $sample.Deferred -eq 2 -and $script:requests.Count -eq 2 -and
+    ($script:requests -match "o(%27|'){2}brien%40example.org") -and ($script:requests -match 'one%2Bbox%40example.org')) 'Detail sampling or recipient escaping failed.'
+$script:responseMode='DetailError';$script:requests.Clear()
+$partial=$null
+Assert-Throws {$partial=Get-TenantDetailSample $rows token} 'A partial detail sample was accepted.'
+Assert ($null -eq $partial) 'Partial detail measurements escaped.'
+
+# Deterministic ages include the threshold, fractional seconds and an empty queue.
+$collected=[datetimeoffset]'2026-12-06T10:20:30.250Z'
+$ticks=@($collected.AddSeconds(-3600.125).UtcTicks,$collected.AddSeconds(-1800).UtcTicks,$collected.AddSeconds(-1799.875).UtcTicks,$collected.AddSeconds(-60).UtcTicks)
+$ages=Get-PendingAgeSummary $ticks $collected
+Assert ($ages.Stuck -eq 2 -and $ages.StuckAfterMinutes -eq 30 -and $ages.OldestPendingSeconds -eq 3600.125 -and $ages.AveragePendingSeconds -eq 1815) 'Pending age threshold, oldest age or mean is wrong.'
+$offsetAges=Get-PendingAgeSummary $ticks ([datetimeoffset]'2026-12-06T04:20:30.250-06:00')
+Assert ($offsetAges.OldestPendingSeconds -eq $ages.OldestPendingSeconds -and $offsetAges.AveragePendingSeconds -eq $ages.AveragePendingSeconds) 'Pending ages depend on display offset.'
+$ages=Get-PendingAgeSummary @() $collected
+Assert ($ages.Stuck -eq 0 -and $null -eq $ages.OldestPendingSeconds -and $null -eq $ages.AveragePendingSeconds) 'Empty queue ages must be unavailable, not zero.'
+Assert-Throws {Get-PendingAgeSummary @($collected.AddTicks(1).UtcTicks) $collected} 'A future receipt produced a negative age.'
+Assert-Throws {Get-PendingAgeSummary $ticks $collected ([datetimeoffset]::UtcNow.AddSeconds(-1))} 'Age aggregation ignored its deadline.'
+
+# The real HttpClient buffers fixture response bodies and enforces cancellation.
+Add-Type -TypeDefinition @'
+using System;
+using System.IO;
+using System.Net;
+using System.Net.Http;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Collections.Generic;
+public sealed class MonitorQueueFixtureHandler : HttpMessageHandler {
+    public readonly Queue<HttpResponseMessage> Replies = new Queue<HttpResponseMessage>();
+    public readonly List<string> Paths = new List<string>();
+    public CancellationToken LastToken;
+    public bool Hang;
+    public bool CancelRequest;
+    protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage message, CancellationToken token) {
+        Paths.Add(message.RequestUri.AbsoluteUri);
+        LastToken=token;
+        if (Hang) return new TaskCompletionSource<HttpResponseMessage>().Task.WaitAsync(token);
+        if (CancelRequest) return Task.FromCanceled<HttpResponseMessage>(new CancellationToken(true));
+        if (Replies.Count==0) throw new InvalidOperationException("Unexpected fixture request.");
+        return Task.FromResult(Replies.Dequeue());
+    }
+}
+public sealed class MonitorQueueSlowBody : HttpContent {
+    private readonly TaskCompletionSource<bool> blocked = new TaskCompletionSource<bool>();
+    protected override Task SerializeToStreamAsync(Stream stream, TransportContext context) { return blocked.Task; }
+    protected override Task SerializeToStreamAsync(Stream stream, TransportContext context, CancellationToken token) { return blocked.Task.WaitAsync(token); }
+    protected override bool TryComputeLength(out long length) { length=0; return false; }
+}
+'@
+function New-TenantQueueClient {
+    $client=[Net.Http.HttpClient]::new($script:queueHandler)
+    $client.Timeout=[timespan]::FromSeconds($RequestTimeoutSeconds)
+    return $client
+}
+function Reset-QueueRun {
+    $script:queueHandler=[MonitorQueueFixtureHandler]::new()
+    $script:queueEvents.Clear()
+    $script:actualChecks=@{TransportPending='Passed'}
+    $script:result=@{TenantQueue=@{Complete=$true;PendingMessages=999;PendingRecipients=999}}
+    $script:WorkerDeadlineUtc=[datetimeoffset]::UtcNow.AddSeconds(90)
+    $script:RequestTimeoutSeconds=20
+    $script:tokenTimeout=$false;$script:tokenCalls=0
+    $TraceSettings.MaxPages=2
+}
+function Add-QueueReply($Page,[int]$Status=200) {
+    $reply=[Net.Http.HttpResponseMessage]::new([Net.HttpStatusCode]$Status)
+    $reply.Content=[Net.Http.StringContent]::new(($Page|ConvertTo-Json -Depth 8 -Compress))
+    $script:queueHandler.Replies.Enqueue($reply)
+    return $reply
+}
+function Assert-QueueFailure([string]$State='Failed') {
+    Assert ($null -eq $result.TenantQueue -and $script:actualChecks.TenantQueueQuery -eq $State -and
+        $script:actualChecks.TransportPending -eq 'Skipped') 'An incomplete queue published counts, an age result or the wrong failure state.'
+}
+
 $LogDirectory=Join-Path ([IO.Path]::GetTempPath()) ('tenant-trace-'+[guid]::NewGuid().ToString('n'))
 $null=New-Item -ItemType Directory -Path $LogDirectory
 $cursorPath=Join-Path $LogDirectory '.transport-cursor.json'
 try {
-$result=@{Transport=$null;Quarantine=$null}
-$pollStart=[datetimeoffset]'2026-12-06T10:20:00.9871234Z'
-$script:pollRows=@(
-    (New-FixtureRow $multi 'first@example.org' 'pending' '2026-12-06T10:10:00Z')
-    (New-FixtureRow $multi 'second@example.org' 'pending' '2026-12-06T10:11:01Z')
-    (New-FixtureRow $multi 'first@example.org' 'pending' '2026-12-06T10:10:00Z')
-    (New-FixtureRow ([guid]::NewGuid().ToString()) 'third@example.org' 'delivered' '2026-12-06T10:19:59.999Z')
-    (New-FixtureRow ([guid]::NewGuid().ToString()) 'next@example.org' 'pending' '2026-12-06T10:20:00Z')
-)
-$script:responseMode='Empty'
-Invoke-TraceWorker Transport $now; Invoke-TraceWorker Quarantine $now
-if ($result.Transport.Total -ne 0 -or $null -ne $result.Transport.OldestPendingSeconds -or $result.Quarantine.Quarantined -ne 0 -or
-    $actualChecks.TraceQuery -ne 'Passed' -or $actualChecks.TransportDelivery -ne 'Passed' -or $actualChecks.TransportPending -ne 'Passed' -or $actualChecks.TransportDetails -ne 'Skipped' -or
-    $actualChecks.QuarantineDisposition -ne 'Passed') {throw 'Complete empty collections should publish explicit zero activity.'}
-if ($result.Transport.BaselineKind -ne 'FirstRun' -or $result.Transport.PendingMessages -ne 0 -or
-    $result.Transport.WindowKind -ne 'SinceLastRun' -or $result.Quarantine.WindowKind) {throw 'Wrong trace scope on first run.'}
-$script:requests.Clear()
-$script:responseMode='WorkerDetailError'
-Invoke-TraceWorker Transport $pollStart; Invoke-TraceWorker Quarantine $now
-if (-not $result.Transport.Complete -or $result.Transport.Total -ne 3 -or $result.Transport.Pending -ne 2 -or
-    $result.Transport.PendingMessages -ne 1 -or $actualChecks.TransportDetails -ne 'Failed' -or
-    $null -ne $result.Transport.DetailsSampled -or $actualChecks.TransportDelivery -ne 'Passed' -or $actualChecks.QuarantineDisposition -ne 'Passed') {throw 'Detail failure corrupted aggregates, or informational activity raised a failure.'}
-if ([uri]::UnescapeDataString($script:requests[0]) -notmatch 'receivedDateTime ge 2026-12-06T10:10:00Z and receivedDateTime le 2026-12-06T10:20:00Z') {throw 'First interval does not run to current cutoff.'}
-$pendingSnapshot=$result.Transport
-if ($pendingSnapshot.PreviousPendingAssessed -or $null -ne $pendingSnapshot.PreviouslyPendingMessages -or $null -ne $pendingSnapshot.ObservedPendingMessages) {throw 'First run asserted an older pending count.'}
-$script:manyRows=1..10|ForEach-Object {New-FixtureRow ([guid]::NewGuid().ToString()) 'tenant@example.org' 'failed' '2026-12-06T10:13:00Z'}
-$script:responseMode='WorkerThreshold'; $TraceSettings.MaxDetails=0
-Invoke-TraceWorker Transport $pollStart
-if ($actualChecks.TransportDelivery -ne 'Failed') {throw 'Elevated failure rate missed.'}
-$result.Quarantine=$null;$script:responseMode='Invalid'
-Invoke-TraceWorker Quarantine $now
-if ($null -ne $result.Quarantine -or $actualChecks.QuarantineQuery -ne 'Failed') {throw 'Failed query published tenant counts.'}
-
-# The collector never commits a cursor. Only a recorded successful list can advance it.
-if (Test-Path -LiteralPath $cursorPath) { throw 'Worker wrote cursor before coordinator commit.' }
-Save-TransportCursor $pendingSnapshot $pendingSnapshot.InternalPendingRows
-$received = Read-TransportCursor
-if ($received -ne [datetimeoffset]'2026-12-06T10:20:00Z') {throw 'Wrong transport cursor.'}
-$before = Get-Content -Raw -LiteralPath $cursorPath
-if ($before -match 'example.org|TraceId|subject' -or $before.Contains($multi) -or (ConvertFrom-Json $before).ClientId -ne $TraceSettings.ClientId -or
-    (ConvertFrom-Json $before).PendingRows.Count -ne 2) {throw 'Incorrect recovery index or private identifiers stored.'}
-$script:responseMode='Error'; $result.Transport=$null
-Invoke-TraceWorker Transport ([datetimeoffset]'2026-12-06T10:30:00Z')
-if ($result.Transport -or $actualChecks.TraceQuery -ne 'Failed' -or (Get-Content -Raw -LiteralPath $cursorPath) -ne $before) {throw 'Failed poll advanced transport cursor or published partial data.'}
-$script:newPending=New-FixtureRow $multi 'new@example.org' pending '2026-12-06T10:20:00Z'
-$script:untrackedOld=New-FixtureRow ([guid]::NewGuid().ToString()) 'different@example.org' pending '2026-12-06T10:10:30Z'
-$script:requests.Clear(); $script:responseMode='Carry'; $TraceSettings.MaxPages=1
-Invoke-TraceWorker Transport ([datetimeoffset]'2026-12-06T10:30:00Z')
-if ($script:requests.Count -ne 2 -or -not $result.Transport.PreviousPendingAssessed -or $result.Transport.PendingMessages -ne 1 -or
-    $result.Transport.ObservedPendingMessages -ne 1 -or $result.Transport.ObservedPendingRecipients -ne 2 -or
-    $result.Transport.PreviouslyPendingMessages -ne 1 -or $result.Transport.PreviouslyPendingRecipients -ne 1 -or
-    $result.Transport.InternalPendingRows.Count -ne 2 -or $result.Transport.Total -ne 1) {throw 'Carryover lost, double-counted, or unrelated pending counted.'}
-if ([uri]::UnescapeDataString($script:requests[1]) -notmatch "receivedDateTime ge 2026-12-06T10:10:00Z and receivedDateTime le 2026-12-06T10:11:02Z and status eq 'pending'") {throw 'Older recipients not checked in the expected pending-only receipt range.'}
-foreach ($mode in @('CarryCap','CarryError')) {
-    $script:responseMode=$mode
-    Invoke-TraceWorker Transport ([datetimeoffset]'2026-12-06T10:30:00Z')
-    if ($result.Transport -or $actualChecks.TraceQuery -ne 'Failed' -or (Get-Content -Raw -LiteralPath $cursorPath) -ne $before) {throw 'Incomplete carryover scan counted or reset pending data.'}
-}
-$script:responseMode='Empty'
-Invoke-TraceWorker Transport ([datetimeoffset]'2026-12-06T10:40:00Z')
-if ($result.Transport.BaselineKind -ne 'PreviousSuccess' -or -not $result.Transport.PreviousPendingAssessed -or $result.Transport.PreviouslyPendingMessages -ne 0 -or
-    $result.Transport.InternalPendingRows.Count -ne 0 -or [datetimeoffset]$result.Transport.WindowStartUtc -ne $received -or
-    [datetimeoffset]$result.Transport.WindowEndUtc -ne [datetimeoffset]'2026-12-06T10:40:00Z') {throw 'Missed interval following failure.'}
-$oldSnapshot = [ordered]@{}; foreach ($key in $result.Transport.Keys) { $oldSnapshot[$key] = $result.Transport[$key] }
-Save-TransportCursor $result.Transport $result.Transport.InternalPendingRows
-$oldSnapshot.WindowStartUtc='2026-12-06T09:50:00Z'; $oldSnapshot.WindowEndUtc='2026-12-06T10:00:00Z'
-Save-TransportCursor $oldSnapshot $oldSnapshot.InternalPendingRows
-if ((Read-TransportCursor) -ne [datetimeoffset]'2026-12-06T10:40:00Z') {throw 'Old snapshot rewound a newer cursor.'}
-
-# A complete fallback identifies the uncovered period; any failure preserves the cursor.
-[IO.File]::Delete($cursorPath)
-$script:oldResetRow=New-FixtureRow $multi 'reset-older@example.org' pending '2026-12-06T09:51:00Z'
-$oldKey=Get-TransportPendingKey @{TraceId=$multi; Recipient=$script:oldResetRow.recipientAddress}
-$oldSnapshot.Pending=1
-$oldSnapshot.InternalPendingRows=@(@{Key=$oldKey; ReceivedUtc=$script:oldResetRow.receivedDateTime})
-Save-TransportCursor $oldSnapshot $oldSnapshot.InternalPendingRows
-$TraceSettings.MaxPages=1; $script:responseMode='Recovery'
-Invoke-TraceWorker Transport $pollStart
-if ($result.Transport.BaselineKind -ne 'CoverageReset' -or -not $result.Transport.PreviousPendingAssessed -or $result.Transport.PreviouslyPendingMessages -ne 1 -or
-    $result.Transport.InternalPendingRows.Count -ne 3 -or [datetimeoffset]$result.Transport.GapStartUtc -ne [datetimeoffset]'2026-12-06T10:00:00Z' -or
-    [datetimeoffset]$result.Transport.WindowStartUtc -ne [datetimeoffset]'2026-12-06T10:10:00Z' -or $result.Transport.PendingMessages -ne 1) {throw 'Missing explicit catch-up coverage gap.'}
-$result.Transport=$null; $script:responseMode='AlwaysMore'
-Invoke-TraceWorker Transport $pollStart
-if ($result.Transport -or $actualChecks.TraceQuery -ne 'Failed' -or (Read-TransportCursor) -ne [datetimeoffset]'2026-12-06T10:00:00Z') {throw 'Partial fallback was accepted.'}
-$window=Get-TransportTraceWindow ([datetimeoffset]'2026-12-18T10:00:00Z') 10
-if ($window.BaselineKind -ne 'CoverageReset' -or $window.GapStart -ne [datetimeoffset]'2026-12-06T10:00:00Z') {throw 'Oversize interval lost coverage gap.'}
-$originalApp=$TraceSettings.ClientId; $TraceSettings.ClientId=[guid]::NewGuid()
-if ((Get-TransportTraceWindow $pollStart 10).BaselineKind -ne 'FirstRun') {throw 'Used a cursor from another trace identity.'}
-$TraceSettings.ClientId=$originalApp
-$script:requests.Clear()
-foreach ($bad in @('{', '{"SchemaVersion":2}', '{"SchemaVersion":1,"TenantId":"invalid","ClientId":"invalid"}')) {
-    [IO.File]::WriteAllText($cursorPath,$bad)
-    $result.Transport=$null
+    $script:result=@{Transport=$null;Quarantine=$null}
+    $script:actualChecks=@{TransportPending='Skipped'}
+    $script:responseMode='Empty';$script:requests.Clear()
     Invoke-TraceWorker Transport $pollStart
-    if ($result.Transport -or $actualChecks.TraceQuery -ne 'Failed' -or $script:requests.Count) {throw 'Queried Graph using a corrupt checkpoint.'}
-}
-$cursor=($before|ConvertFrom-Json -AsHashtable)
-$expiredKey=Get-TransportPendingKey @{TraceId=$multi; Recipient=$script:pollRows[0].recipientAddress}
-($cursor.PendingRows | Where-Object Key -eq $expiredKey).ReceivedUtc='2026-09-01T09:00:00Z'
-[IO.File]::WriteAllText($cursorPath,($cursor|ConvertTo-Json -Depth 4))
-$window=Get-TransportTraceWindow ([datetimeoffset]'2026-12-06T10:30:00Z') 10
-if ($window.BaselineKind -ne 'CoverageReset' -or $window.GapStart -ne [datetimeoffset]'2026-09-01T09:00:00Z' -or $window.Start -ne [datetimeoffset]'2026-12-06T10:20:00Z') {throw 'Expired pending state reset silently or lost the current interval.'}
-$script:responseMode='Expiry'
-Invoke-TraceWorker Transport ([datetimeoffset]'2026-12-06T10:30:00Z')
-if ($result.Transport.PreviousPendingAssessed -or $null -ne $result.Transport.PreviouslyPendingMessages -or $null -ne $result.Transport.ObservedPendingMessages -or
-    $result.Transport.InternalPendingRows.Count -ne 2) {throw 'Aged-out coverage overclaimed previous totals or dropped eligible tracking.'}
-Save-TransportCursor $result.Transport $result.Transport.InternalPendingRows
-$script:requests.Clear()
-$cursor.WindowEndUtc='2026-12-06T10:30:00Z'
-[IO.File]::WriteAllText($cursorPath,($cursor|ConvertTo-Json -Depth 4))
-Invoke-TraceWorker Transport $pollStart
-if ($result.Transport -or $script:requests.Count) {throw 'Queried Graph with a future cursor.'}
+    Invoke-TraceWorker Quarantine $now
+    Assert ($result.Transport.Total -eq 0 -and $result.Transport.PendingMessages -eq 0 -and $result.Quarantine.Quarantined -eq 0 -and
+        $actualChecks.TraceQuery -eq 'Passed' -and $actualChecks.TransportDelivery -eq 'Passed' -and $actualChecks.TransportPending -eq 'Skipped' -and
+        $actualChecks.TransportDetails -eq 'Skipped' -and $actualChecks.QuarantineDisposition -eq 'Passed') 'Complete empty collections or check ownership are wrong.'
+    Assert (-not (Test-Path -LiteralPath $cursorPath)) 'A rolling query created a cursor.'
+    $script:responseMode='WorkerDetailError';$script:requests.Clear()
+    Invoke-TraceWorker Transport $pollStart
+    Invoke-TraceWorker Quarantine $now
+    Assert ($result.Transport.Complete -and $result.Transport.Total -eq 4 -and $result.Transport.Pending -eq 2 -and $result.Transport.PendingMessages -eq 1 -and
+        $actualChecks.TransportDetails -eq 'Failed' -and $null -eq $result.Transport.DetailsSampled -and
+        $actualChecks.TransportDelivery -eq 'Passed' -and $actualChecks.QuarantineDisposition -eq 'Passed') 'Detail failure corrupted a complete aggregate or another worker.'
+    Assert-TraceFilter $script:requests[0] $window.Start $window.End $false
+    $TraceSettings.MaxDetails=0
+    $script:responseMode='Pages';$script:requests.Clear()
+    $script:pages=@(@{value=@(1..10|ForEach-Object {New-FixtureRow ('failed-'+$_) 'tenant@example.org' failed '2026-12-06T10:13:00Z'})})
+    Invoke-TraceWorker Transport $pollStart
+    Assert ($actualChecks.TransportDelivery -eq 'Failed') 'Elevated transport failure rate was missed.'
+    $script:responseMode='Invalid'
+    Invoke-TraceWorker Quarantine $now
+    Assert ($null -eq $result.Quarantine -and $actualChecks.QuarantineQuery -eq 'Failed') 'Invalid quarantine response published counts.'
+    $script:pages=@($first);$script:responseMode='LaterPageError';$script:requests.Clear()
+    Invoke-TraceWorker Transport $pollStart
+    Assert ($null -eq $result.Transport -and $actualChecks.TraceQuery -eq 'Failed' -and $actualChecks.TransportPending -eq 'Skipped') 'A failed later transport page published a partial result or changed queue ownership.'
 
-# The full scan uses Graph alone. It succeeds even though the interval worker
-# above cannot use its cursor, and includes recipients the monitor never saw.
-$queueOld=New-FixtureRow $multi 'never-observed@example.org' pending '2026-09-08T00:00:00Z'
-$queueBoundary=New-FixtureRow $multi 'boundary@example.org' pending '2026-09-18T00:00:00Z'
-$queueNew=New-FixtureRow ([guid]::NewGuid().ToString()) 'newer@example.org' pending '2026-12-06T10:19:59Z'
-$queueAtEnd=New-FixtureRow ([guid]::NewGuid().ToString()) 'after@example.org' pending '2026-12-06T10:20:00Z'
-$RequestTimeoutSeconds=20
-$WorkerLimits=@{TenantQueue=120}
-# Stub the HTTP sender only. The collector still verifies links, waits on real
-# .NET tasks, reads real HTTP responses, validates rows and handles deadlines.
-function New-TenantQueueClient {
-    $client=[pscustomobject]@{}
-    $client | Add-Member ScriptMethod GetAsync {
-        param([uri]$Uri,[Threading.CancellationToken]$Cancellation)
-        $script:lastQueueCancellation=$Cancellation
-        $response=[Net.Http.HttpResponseMessage]::new()
-        switch ($script:responseMode) {
-            'QueueHang' {
-                $script:requests.Add($Uri.AbsoluteUri)
-                return [Threading.Tasks.TaskCompletionSource[Net.Http.HttpResponseMessage]]::new().Task
-            }
-            'QueueRequestTimeout' {
-                $script:requests.Add($Uri.AbsoluteUri)
-                return [Threading.Tasks.Task]::FromCanceled[Net.Http.HttpResponseMessage]([Threading.CancellationToken]::new($true))
-            }
-            'QueueOverlap' {
-                $script:requests.Add($Uri.AbsoluteUri)
-                $response.Content=[Net.Http.StringContent]::new('{"value":[]}')
-                if ($script:requests.Count -le 2) {
-                    $source=[Threading.Tasks.TaskCompletionSource[Net.Http.HttpResponseMessage]]::new()
-                    $script:heldPages.Add(@{Source=$source; Response=$response})
-                    return $source.Task
-                }
-                if ($script:requests.Count -eq 9) {
-                    foreach ($held in $script:heldPages) { $held.Source.SetResult($held.Response) }
-                }
-            }
-            'QueueBadLink' {
-                $script:requests.Add($Uri.AbsoluteUri)
-                $response.Content=[Net.Http.StringContent]::new('{"value":[],"@odata.nextLink":"https://other.example.org/v1.0/admin/exchange/tracing/messageTraces"}')
-            }
-            'QueueThrottle' {
-                $script:requests.Add($Uri.AbsoluteUri)
-                $response.StatusCode=[Net.HttpStatusCode]::TooManyRequests
-                $response.Headers.Add('Retry-After','480')
-                $response.Content=[Net.Http.StringContent]::new('{"error":{"code":"TooManyRequests"}}')
-            }
-            default {
-                $fixture = Invoke-TraceGet $Uri.AbsoluteUri fixture TenantQueue
-                $response.Content = [Net.Http.StringContent]::new(($fixture | ConvertTo-Json -Depth 6 -Compress))
-            }
-        }
-        return [Threading.Tasks.Task]::FromResult($response)
+    # Existing state is inert: malformed, stale and future cursors cannot block or widen a snapshot.
+    $cursor=@{SchemaVersion=1;TenantId=$TenantId.ToString('D');ClientId=$TraceSettings.ClientId.ToString('D');WindowEndUtc='2020-01-01T00:00:00Z';PendingRows=@()}
+    $cursorContents=@('{',($cursor|ConvertTo-Json -Compress))
+    $cursor.WindowEndUtc='2030-01-01T00:00:00Z';$cursorContents+=($cursor|ConvertTo-Json -Compress)
+    foreach ($contents in $cursorContents) {
+        [IO.File]::WriteAllText($cursorPath,$contents)
+        $script:responseMode='Empty';$script:requests.Clear()
+        Invoke-TraceWorker Transport $pollStart
+        Assert ($result.Transport.Complete -and $actualChecks.TraceQuery -eq 'Passed' -and $script:requests.Count -eq 1 -and
+            $result.Transport.WindowKind -eq 'Rolling' -and $result.Transport.LookbackMinutes -eq 15 -and
+            [IO.File]::ReadAllText($cursorPath) -ceq $contents) 'A legacy cursor affected a rolling transport snapshot.'
+        Assert-TraceFilter $script:requests[0] $window.Start $window.End $false
     }
-    $client | Add-Member ScriptMethod Dispose {}
-    return $client
-}
-$TraceSettings.MaxPages=2; $script:responseMode='QueuePages'; $script:requests.Clear()
-Invoke-TenantQueueWorker $pollStart
-$queue=$result.TenantQueue
-if ($actualChecks.TenantQueueQuery -ne 'Passed' -or -not $queue.Complete -or $queue.PendingMessages -ne 2 -or $queue.PendingRecipients -ne 3 -or
-    $script:requests.Count -ne 10 -or [datetimeoffset]$queue.WindowStartUtc -ne [datetimeoffset]'2026-09-08T00:00:00Z' -or
-    [datetimeoffset]$queue.WindowEndUtc -ne [datetimeoffset]'2026-12-06T10:20:00Z' -or ($queue|ConvertTo-Json) -match 'example.org|TraceId|Subject') {throw 'Tenant-wide pending counts, retention coverage, or privacy failed.'}
-foreach ($mode in @('QueueSliceFailure','QueueOverBudget')) {
-    $script:responseMode=$mode; $script:requests.Clear()
-    Invoke-TenantQueueWorker $pollStart
-    if ($result.TenantQueue -or $actualChecks.TenantQueueQuery -ne 'Failed' -or $script:requests.Count -gt 10) {throw 'Queue partial scan returned counts or exceeded its request budget.'}
-}
-$script:responseMode='Empty'; $script:requests.Clear()
-Invoke-TenantQueueWorker $pollStart
-if (-not $result.TenantQueue.Complete -or $actualChecks.TenantQueueQuery -ne 'Passed' -or $result.TenantQueue.PendingMessages -ne 0 -or
-    $result.TenantQueue.PendingRecipients -ne 0 -or $script:requests.Count -ne 9) {throw 'Empty full queue scan was not represented as a measured zero.'}
-# Two slow windows must leave the third slot available to finish all other
-# windows. The first pair settles only after the ninth request is in flight.
-$script:heldPages=[Collections.Generic.List[object]]::new()
-$script:responseMode='QueueOverlap'; $script:requests.Clear(); $script:queueEvents.Clear()
-$WorkerDeadlineUtc=[datetimeoffset]::UtcNow.AddSeconds(10)
-Invoke-TenantQueueWorker $pollStart
-if (-not $result.TenantQueue.Complete -or $actualChecks.TenantQueueQuery -ne 'Passed' -or $script:requests.Count -ne 9) {
-    throw 'Slow windows blocked independent queue requests.'
-}
-$inFlight=0; $peak=0
-foreach ($event in $script:queueEvents) {
-    if ($event.Code -eq 'PageStarted') { $inFlight++; $peak=[math]::Max($peak,$inFlight) }
-    if ($event.Code -eq 'PageCompleted') { $inFlight-- }
-}
-if ($peak -ne 3 -or $inFlight -ne 0) { throw 'Incorrect queue concurrency or missing progress events.' }
 
-$script:responseMode='QueueBadLink'; $script:requests.Clear()
-Invoke-TenantQueueWorker $pollStart
-if ($result.TenantQueue -or $actualChecks.TenantQueueQuery -ne 'Failed' -or ($script:requests -match 'other.example')) {
-    throw 'Untrusted queue continuation URL accepted.'
-}
-$script:responseMode='QueueHang'; $script:requests.Clear(); $script:queueEvents.Clear()
-$WorkerDeadlineUtc=[datetimeoffset]::UtcNow.AddSeconds(7)
-Invoke-TenantQueueWorker $pollStart
-if ($result.TenantQueue -or $actualChecks.TenantQueueQuery -ne 'Timeout' -or $script:requests.Count -ne 3 -or -not $script:lastQueueCancellation.IsCancellationRequested) {
-    throw 'Deadline did not cancel pending pages and publish a timeout checkpoint.'
-}
-$expiry=@($script:queueEvents | Where-Object Code -eq 'ScanDeadline')
-if ($expiry.Count -ne 1 -or $expiry[0].Details.OutstandingPages.Count -ne 3) { throw 'Queue deadline diagnostics lost the outstanding windows.' }
-$WorkerDeadlineUtc=[datetimeoffset]::UtcNow.AddSeconds(60)
-$script:responseMode='QueueRequestTimeout'; $script:requests.Clear(); $script:queueEvents.Clear()
-Invoke-TenantQueueWorker $pollStart
-$expiredRequest=@($script:queueEvents | Where-Object Code -eq 'RequestTimeout')
-if ($result.TenantQueue -or $actualChecks.TenantQueueQuery -ne 'Timeout' -or $expiredRequest.Count -ne 1 -or
-    $expiredRequest[0].Details.Window -lt 1 -or $expiredRequest[0].Details.Page -ne 1 -or $expiredRequest[0].Details.RequestLimitSeconds -ne 20) {
-    throw 'HTTP timeout published as a queue reading or missing page diagnostics.'
-}
-$script:responseMode='QueueTokenTimeout'; $script:requests.Clear(); $script:queueEvents.Clear()
-Invoke-TenantQueueWorker $pollStart
-if ($result.TenantQueue -or $actualChecks.TenantQueueQuery -ne 'Timeout' -or $script:requests.Count -or
-    @($script:queueEvents | Where-Object Code -eq 'TokenTimeout').Count -ne 1) { throw 'Token timeout was misclassified.' }
+    foreach ($case in $boundaryCases) {
+        Reset-QueueRun
+        $null=Add-QueueReply @{value=@()}
+        Invoke-TenantQueueWorker ([datetimeoffset]$case.Run)
+        $queue=$result.TenantQueue;$expectedEnd=[datetimeoffset]$case.End
+        Assert ($queue.Complete -and $queue.WindowKind -eq 'Rolling' -and $queue.LookbackMinutes -eq 60 -and
+            [datetimeoffset]$queue.WindowStartUtc -eq $expectedEnd.AddHours(-1) -and [datetimeoffset]$queue.WindowEndUtc -eq $expectedEnd -and
+            ([datetimeoffset]$queue.WindowStartUtc).Offset -eq [timespan]::Zero -and ([datetimeoffset]$queue.WindowEndUtc).Offset -eq [timespan]::Zero -and
+            $queue.PendingMessages -eq 0 -and $queue.PendingRecipients -eq 0 -and $queue.Stuck -eq 0 -and
+            $null -eq $queue.OldestPendingSeconds -and $null -eq $queue.AveragePendingSeconds -and $script:queueHandler.Paths.Count -eq 1 -and
+            $actualChecks.TenantQueueQuery -eq 'Passed' -and $actualChecks.TransportPending -eq 'Passed') 'An empty queue lost its fixed UTC hour, zero counts or null ages.'
+        Assert-TraceFilter $script:queueHandler.Paths[0] $expectedEnd.AddHours(-1) $expectedEnd $true
+    }
 
-$script:responseMode='QueueThrottle'; $script:requests.Clear()
-Invoke-TenantQueueWorker $pollStart
-if ($result.TenantQueue -or $actualChecks.TenantQueueQuery -ne 'Failed') { throw 'Throttled scan produced a count.' }
-$backoff=(Get-Content -Raw -LiteralPath (Join-Path $LogDirectory '.trace-backoff-TenantQueue.json') | ConvertFrom-Json)
-if ([datetimeoffset]$backoff.UntilUtc -lt [datetimeoffset]::UtcNow.AddSeconds(470)) { throw 'Lost Graph Retry-After.' }
-$script:requests.Clear()
-Invoke-TenantQueueWorker $pollStart
-if ($result.TenantQueue -or $actualChecks.TenantQueueQuery -ne 'Failed' -or $script:requests.Count) {throw 'Tenant queue ignored its retry deadline.'}
+    # Nonempty receipts are relative to the test clock; collection age is independent of the run cutoff.
+    $queueEnd=[datetimeoffset]::FromUnixTimeSeconds([datetimeoffset]::UtcNow.ToUnixTimeSeconds()).AddMinutes(-1)
+    $queueStart=$queueEnd.AddHours(-1);$queueRun=$queueEnd.AddTicks(9876543)
+    $queueOld=New-FixtureRow $multi 'old@example.org' pending $queueStart.ToString('o')
+    $queueOther=New-FixtureRow $multi 'other@example.org' pending $queueEnd.AddMinutes(-31).ToString('o')
+    $queueNew=New-FixtureRow 'new-message' 'new@example.org' pending $queueEnd.AddSeconds(-10).ToString('o')
+    $queueEndRow=New-FixtureRow 'end-message' 'end@example.org' pending $queueEnd.ToString('o')
+    Reset-QueueRun
+    $null=Add-QueueReply @{value=@($queueOld,$queueOther);'@odata.nextLink'=$next}
+    $null=Add-QueueReply @{value=@($queueOld,$queueNew,$queueEndRow)}
+    Invoke-TenantQueueWorker $queueRun
+    $queue=$result.TenantQueue
+    $collected=[datetimeoffset]$queue.CollectedUtc
+    $expectedOldest=[math]::Round(($collected-$queueStart).TotalSeconds,3)
+    $expectedAverage=[math]::Round((($collected-$queueStart).TotalSeconds+($collected-$queueEnd.AddMinutes(-31)).TotalSeconds+($collected-$queueEnd.AddSeconds(-10)).TotalSeconds)/3,3)
+    Assert ($queue.Complete -and $queue.PendingMessages -eq 2 -and $queue.PendingRecipients -eq 3 -and $queue.Stuck -eq 2 -and
+        $queue.StuckAfterMinutes -eq 30 -and $queue.OldestPendingSeconds -eq $expectedOldest -and $queue.AveragePendingSeconds -eq $expectedAverage -and
+        $script:queueHandler.Paths.Count -eq 2 -and $actualChecks.TenantQueueQuery -eq 'Passed' -and $actualChecks.TransportPending -eq 'Failed') 'Queue fan-out, deduplication, boundary handling or collected-time ages are wrong.'
+    Assert-TraceFilter $script:queueHandler.Paths[0] $queueStart $queueEnd $true
+    $completedPages=@($script:queueEvents|Where-Object Code -eq 'PageCompleted')
+    Assert ($completedPages.Count -eq 2 -and $collected -ge $completedPages[-1].Utc) 'Queue ages were collected before the final page completed.'
+    Assert-PrivateAggregate $queue
+
+    # A recipient leaving the receipt window disappears without any delivery claim or carryover query.
+    Reset-QueueRun
+    $null=Add-QueueReply @{value=@($queueNew)}
+    Invoke-TenantQueueWorker $queueRun.AddMinutes(1)
+    Assert ($result.TenantQueue.PendingMessages -eq 1 -and $result.TenantQueue.PendingRecipients -eq 1 -and
+        $result.TenantQueue.Stuck -eq 0 -and $actualChecks.TransportPending -eq 'Passed' -and $script:queueHandler.Paths.Count -eq 1 -and
+        -not $result.TenantQueue.Contains('Delivered') -and -not $result.TenantQueue.Contains('PreviouslyPendingMessages')) 'A new rolling queue retained aged-out recipients or asserted their delivery.'
+    Assert-TraceFilter $script:queueHandler.Paths[0] $queueStart.AddMinutes(1) $queueEnd.AddMinutes(1) $true
+
+    foreach ($count in @(4999,5000,5001)) {
+        Reset-QueueRun
+        $bulk=@(for ($i=0;$i -lt $count;$i++) {New-FixtureRow ('bulk-'+$i) 'bulk@example.org' pending $queueEnd.AddMinutes(-10).ToString('o')})
+        $page=@{value=@($bulk|Select-Object -First 5000)}
+        if ($count -gt 5000) { $page['@odata.nextLink']=$next }
+        $null=Add-QueueReply $page
+        if ($count -gt 5000) { $null=Add-QueueReply @{value=@($bulk[5000])} }
+        Invoke-TenantQueueWorker $queueRun
+        Assert ($result.TenantQueue.Complete -and $result.TenantQueue.PendingMessages -eq $count -and $result.TenantQueue.PendingRecipients -eq $count -and
+            $script:queueHandler.Paths.Count -eq [math]::Ceiling($count/5000.0)) "Pagination failed for $count rows."
+    }
+
+    # Ten full pages model receipt volume, including 1,000 repeated rows and two recipients per message.
+    Reset-QueueRun;$TraceSettings.MaxPages=10;$WorkerDeadlineUtc=[datetimeoffset]::UtcNow.AddSeconds(180)
+    $oldTime=$queueEnd.AddMinutes(-40).ToString('o');$recentTime=$queueEnd.AddMinutes(-5).ToString('o')
+    for ($pageIndex=0;$pageIndex -lt 10;$pageIndex++) {
+        $pageRows=[object[]]::new(5000)
+        for ($i=0;$i -lt 4900;$i++) {
+            $recipient=if ($i%2 -eq 0) {'one@example.org'} else {'two@example.org'}
+            $receipt=if ($i%2 -eq 0) {$oldTime} else {$recentTime}
+            $pageRows[$i]=New-FixtureRow ('load-'+$pageIndex+'-'+[int][math]::Floor($i/2)) $recipient pending $receipt
+        }
+        for ($i=0;$i -lt 100;$i++) { $pageRows[4900+$i]=if ($pageIndex) {$previousRows[$i]} else {$pageRows[$i]} }
+        $previousRows=$pageRows
+        $page=@{value=$pageRows}
+        if ($pageIndex -lt 9) { $page['@odata.nextLink']='https://graph.microsoft.com/v1.0/admin/exchange/tracing/messageTraces?$skipToken=load-'+($pageIndex+1) }
+        $null=Add-QueueReply $page
+    }
+    Invoke-TenantQueueWorker $queueRun
+    $queue=$result.TenantQueue;$collected=[datetimeoffset]$queue.CollectedUtc
+    $oldAge=($collected-[datetimeoffset]$oldTime).TotalSeconds;$recentAge=($collected-[datetimeoffset]$recentTime).TotalSeconds
+    Assert ($queue.Complete -and $queue.PendingMessages -eq 24500 -and $queue.PendingRecipients -eq 49000 -and $queue.Stuck -eq 24500 -and
+        $queue.OldestPendingSeconds -eq [math]::Round($oldAge,3) -and [math]::Abs($queue.AveragePendingSeconds-($oldAge+$recentAge)/2) -le 0.001 -and
+        $script:queueHandler.Paths.Count -eq 10 -and $actualChecks.TransportPending -eq 'Failed') 'High-volume pagination lost recipient identity, deduplication or ages.'
+    Assert-PrivateAggregate $queue
+
+    # Any later-page failure invalidates the entire reading, including a previous successful reading.
+    Reset-QueueRun;$TraceSettings.MaxPages=1
+    $null=Add-QueueReply @{value=@($bulk|Select-Object -First 5000);'@odata.nextLink'=$next}
+    Invoke-TenantQueueWorker $queueRun
+    Assert-QueueFailure
+    Assert ($script:queueHandler.Paths.Count -eq 1) 'Queue exceeded a one-page cap.'
+    Reset-QueueRun
+    $null=Add-QueueReply @{value=@($queueOld);'@odata.nextLink'=$next}
+    $null=Add-QueueReply @{value=@();'@odata.nextLink'=$third}
+    Invoke-TenantQueueWorker $queueRun
+    Assert-QueueFailure
+    Assert ($script:queueHandler.Paths.Count -eq 2 -and @($script:queueEvents|Where-Object Code -eq 'PageLimit').Count -eq 1) 'MaxPages was not a total request cap.'
+    Reset-QueueRun
+    $null=Add-QueueReply @{value=@($queueOld);'@odata.nextLink'=$next}
+    $null=Add-QueueReply @{error=@{code='ServiceUnavailable'}} 503
+    Invoke-TenantQueueWorker $queueRun
+    Assert-QueueFailure
+    Assert ($script:queueHandler.Paths.Count -eq 2) 'Later-page HTTP failure was not exercised.'
+    foreach ($badRow in @(
+        (New-FixtureRow 'older' 'old@example.org' pending $queueStart.AddTicks(-1).ToString('o'))
+        (New-FixtureRow 'future' 'future@example.org' pending $queueEnd.AddTicks(1).ToString('o'))
+        (New-FixtureRow 'wrong-status' 'other@example.org' delivered $queueEnd.AddMinutes(-1).ToString('o'))
+        (New-FixtureRow $multi 'old@example.org' pending $queueStart.AddSeconds(1).ToString('o'))
+    )) {
+        Reset-QueueRun
+        $null=Add-QueueReply @{value=@($queueOld);'@odata.nextLink'=$next}
+        $null=Add-QueueReply @{value=@($badRow)}
+        Invoke-TenantQueueWorker $queueRun
+        Assert-QueueFailure
+    }
+
+    foreach ($badLink in @(
+        'https://other.example.org/v1.0/admin/exchange/tracing/messageTraces'
+        'http://graph.microsoft.com/v1.0/admin/exchange/tracing/messageTraces'
+        'https://graph.microsoft.com:8443/v1.0/admin/exchange/tracing/messageTraces'
+        'https://fixture@graph.microsoft.com/v1.0/admin/exchange/tracing/messageTraces'
+        'https://graph.microsoft.com/v1.0/admin/exchange/tracing/messageTraces#fragment'
+        'https://graph.microsoft.com/beta/admin/exchange/tracing/messageTraces'
+        "https://graph.microsoft.com/v1.0/admin/exchange/tracing/messageTraces/fixture/getDetailsByRecipient(recipientAddress='one%40example.org')"
+    )) {
+        Reset-QueueRun
+        $null=Add-QueueReply @{value=@($queueOld);'@odata.nextLink'=$badLink}
+        Invoke-TenantQueueWorker $queueRun
+        Assert-QueueFailure
+        Assert ($script:queueHandler.Paths.Count -eq 1) 'An untrusted or non-list continuation was requested.'
+    }
+    Reset-QueueRun;$TraceSettings.MaxPages=3
+    $null=Add-QueueReply @{value=@($queueOld);'@odata.nextLink'=$next}
+    $null=Add-QueueReply @{value=@($queueOld);'@odata.nextLink'=$next}
+    Invoke-TenantQueueWorker $queueRun
+    Assert-QueueFailure
+    Assert ($script:queueHandler.Paths.Count -eq 2 -and @($script:queueEvents|Where-Object Code -eq 'PageLimit').Count -eq 0) 'Repeated queue continuation was only stopped by the page cap.'
+
+    Reset-QueueRun;$script:queueHandler.Hang=$true;$WorkerDeadlineUtc=[datetimeoffset]::UtcNow.AddSeconds(7)
+    $clock=[Diagnostics.Stopwatch]::StartNew()
+    Invoke-TenantQueueWorker $queueRun
+    Assert-QueueFailure Timeout
+    $expiry=@($script:queueEvents|Where-Object Code -eq 'ScanDeadline')
+    Assert ($script:queueHandler.Paths.Count -eq 1 -and $script:queueHandler.LastToken.IsCancellationRequested -and $clock.Elapsed.TotalSeconds -lt 10 -and
+        $expiry.Count -eq 1 -and $expiry[0].Details.OutstandingPages.Count -eq 1 -and $expiry[0].Details.OutstandingPages[0].Page -eq 1) 'Worker deadline did not cancel its page or preserve timeout diagnostics.'
+    Reset-QueueRun;$script:queueHandler.CancelRequest=$true
+    Invoke-TenantQueueWorker $queueRun
+    Assert-QueueFailure Timeout
+    $expired=@($script:queueEvents|Where-Object Code -eq 'RequestTimeout')
+    Assert ($expired.Count -eq 1 -and $expired[0].Details.Window -eq 1 -and $expired[0].Details.Page -eq 1 -and
+        $expired[0].Details.RequestLimitSeconds -eq 20) 'Request timeout lost the affected page or limit.'
+    Reset-QueueRun;$RequestTimeoutSeconds=1
+    $reply=Add-QueueReply @{value=@()};$reply.Content=[MonitorQueueSlowBody]::new()
+    $clock=[Diagnostics.Stopwatch]::StartNew()
+    Invoke-TenantQueueWorker $queueRun
+    Assert-QueueFailure Timeout
+    $expired=@($script:queueEvents|Where-Object Code -eq 'RequestTimeout')
+    Assert ($clock.Elapsed.TotalSeconds -lt 5 -and $script:queueHandler.LastToken.IsCancellationRequested -and $expired.Count -eq 1 -and
+        $expired[0].Details.RequestLimitSeconds -eq 1) 'A non-completing response body escaped the HTTP deadline.'
+    Reset-QueueRun;$script:tokenTimeout=$true
+    Invoke-TenantQueueWorker $queueRun
+    Assert-QueueFailure Timeout
+    Assert ($script:queueHandler.Paths.Count -eq 0 -and @($script:queueEvents|Where-Object Code -eq 'TokenTimeout').Count -eq 1) 'Token timeout was misclassified or started a trace request.'
+    Reset-QueueRun;$WorkerDeadlineUtc=[datetimeoffset]::UtcNow.AddSeconds(4)
+    Invoke-TenantQueueWorker $queueRun
+    Assert-QueueFailure Timeout
+    Assert ($script:tokenCalls -eq 0 -and $script:queueHandler.Paths.Count -eq 0 -and
+        @($script:queueEvents|Where-Object Code -eq 'WorkerBudgetExpired').Count -eq 1) 'An expired worker started new work.'
+
+    Reset-QueueRun
+    $reply=Add-QueueReply @{error=@{code='TooManyRequests'}} 429
+    $reply.Headers.Add('Retry-After','480')
+    Invoke-TenantQueueWorker $queueRun
+    Assert-QueueFailure
+    $backoff=Get-Content -Raw -LiteralPath (Join-Path $LogDirectory '.trace-backoff-TenantQueue.json')|ConvertFrom-Json
+    Assert ([datetimeoffset]$backoff.UntilUtc -ge [datetimeoffset]::UtcNow.AddSeconds(470)) 'Graph Retry-After was lost.'
+    Reset-QueueRun
+    Invoke-TenantQueueWorker $queueRun
+    Assert-QueueFailure
+    Assert ($script:queueHandler.Paths.Count -eq 0 -and $script:tokenCalls -eq 0) 'Queue ignored its persisted retry deadline.'
 } finally {
     if ([IO.Directory]::Exists($LogDirectory)) { [IO.Directory]::Delete($LogDirectory,$true) }
 }
-Write-Host 'Tenant-wide queue counts, interval tracking, complete pagination, throttling, privacy, and independent hourly quarantine verified.'
+Write-Host 'Rolling 15/60-minute windows, 50,000-row pagination, recipient ages, deadlines, throttling and privacy passed.'

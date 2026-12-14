@@ -53,12 +53,12 @@
         <div><h3>Exchange Online transport</h3>
           <p>Transport checks share a {{GUIDE_TRANSPORT_WORKER}} s worker limit. The tenant-wide pending scan has a separate {{GUIDE_QUEUE_WORKER}} s limit.</p>
           <dl>
-            <dt data-check="TraceQuery">Message Trace API</dt><dd>Requires complete trace data for the displayed receipt interval and successful rechecks of previously tracked pending deliveries when applicable. The arrival query has a limit of {{GUIDE_PAGES}} pages. A fully read empty interval passes.</dd>
-            <dt data-check="TransportPending">Pending / long-pending recipient deliveries</dt><dd>Fails when at least one observed pending recipient delivery has been pending for {{GUIDE_STUCK}} minutes or longer, measured from receipt to collection. This includes new and rechecked pending deliveries. Otherwise it passes.</dd>
-            <dt data-check="TransportDelivery">Delivery failure rate</dt><dd>The displayed interval fails when it contains at least {{GUIDE_FAILURE_COUNT}} failed recipient deliveries and the failure rate reaches at least {{GUIDE_FAILURE_RATE}}%. The rate is failed recipient deliveries divided by all recipient deliveries in that interval. A complete interval with zero deliveries passes.</dd>
-            <dt data-check="TransportCoverage">Trace coverage</dt><dd>Passes when all pages for the displayed interval have been read. If the query fails, this check is skipped. The covered interval can be shorter than the time since the previous poll after a coverage reset.</dd>
+            <dt data-check="TraceQuery">Message Trace API</dt><dd>Requires all trace pages for receipts in the last 15 minutes, ending at the run start. The query has a limit of {{GUIDE_PAGES}} pages. A fully read empty window passes. Each run collects a fresh rolling window.</dd>
+            <dt data-check="TransportPending">Pending recipient age</dt><dd>Fails when at least one pending recipient delivery received in the last 60 minutes has been pending for {{GUIDE_STUCK}} minutes or longer, measured from receipt to collection. This check uses the separate pending queue query. A complete empty queue passes. An incomplete queue query leaves the age assessment unavailable. Older receipts are outside this scope. Historical checks retain the receipt scope used by that version.</dd>
+            <dt data-check="TransportDelivery">Delivery failure rate</dt><dd>The 15-minute receipt window fails when it contains at least {{GUIDE_FAILURE_COUNT}} failed recipient deliveries and the failure rate reaches at least {{GUIDE_FAILURE_RATE}}%. The rate is failed recipient deliveries divided by all recipient deliveries in that window. A complete window with zero deliveries passes.</dd>
+            <dt data-check="TransportCoverage">Trace coverage</dt><dd>Passes when all pages for the rolling 15-minute receipt window have been read. If the query fails or paging is incomplete, this check is skipped. Receipt periods outside that window are not assessed.</dd>
             <dt data-check="TransportDetails">Connector / deferred details</dt><dd>Samples up to {{GUIDE_DETAILS}} eligible recipient deliveries. One sampled connector-related failure or deferral indication fails the check, as does an incomplete detail request. A sampled delivery taking {{GUIDE_LATE}} minutes or longer is counted as late for reporting. A late delivery or ordinary deferral alone does not fail the check. A zero sample limit, no eligible recipients or no returned detail events yields Skipped.</dd>
-            <dt data-check="TenantQueueQuery">Tenant-wide pending message query</dt><dd>Requires a complete scan across 90 UTC receipt dates, with a limit of {{GUIDE_PAGES}} pages per window and {{GUIDE_QUEUE_PAGES}} requests across nine windows. The count is distinct messages with at least one recipient reported pending. Zero and positive counts both pass. An incomplete scan shows Unavailable. Message trace can lag live queues.</dd>
+            <dt data-check="TenantQueueQuery">Pending queue query</dt><dd>Requires every trace page for pending recipient deliveries received in the last 60 minutes, ending at the run start, with a limit of {{GUIDE_PAGES}} pages. The message count is distinct messages with at least one recipient reported pending in that window. Zero and positive counts both pass. An incomplete query shows Unavailable. Counts can fall as receipts leave the window, even without delivery. Message trace can lag live queues. Historical checks retain the receipt scope used by that version.</dd>
           </dl>
         </div>
         <div><h3>Exchange Online quarantine</h3>
@@ -84,14 +84,16 @@
         </div>
         <div><h3>Tenant measurements</h3>
           <dl>
-            <dt>New pending messages</dt><dd id="help-new-pending">Distinct messages received in the displayed interval that still have at least one recipient reported pending when collected.</dd>
-            <dt>Previously pending messages</dt><dd id="help-previous-pending">Previously observed pending messages that are still pending after rechecking. A message can have recipients in both the new and previously pending groups. The tenant-wide pending scan supplies the total.</dd>
+            <dt>Pending messages in 15 minutes</dt><dd id="help-rolling-pending">Distinct messages received in the last 15 minutes with at least one recipient reported pending when collected. The 60-minute queue covers a wider receipt period. Neither count includes older receipts.</dd>
+            <dt>Oldest and average pending age</dt><dd id="help-queue-age">Age from receipt to one collection timestamp for pending recipient deliveries in the 60-minute queue. Current cards show minutes; history charts and exported values use seconds. The average weights each recipient delivery equally. A dash means no pending recipients or no complete measurement. Zero is a measured age. These are pending ages, not completed transport durations.</dd>
+            <dt>Historical new pending messages</dt><dd id="help-new-pending">Older versions counted distinct messages received between successful runs that still had a pending recipient. These historical interval counts are displayed separately from rolling snapshots.</dd>
+            <dt>Historical previously pending messages</dt><dd id="help-previous-pending">Older versions rechecked previously observed pending messages. These historical counts retain their original scope and are not compared with rolling queue counts.</dd>
             <dt>Pending recipient deliveries</dt><dd id="help-pending-recipients">Recipient deliveries reported pending when the receipt interval was collected. One message addressed to several recipients can contribute several deliveries.</dd>
             <dt>Quarantined deliveries</dt><dd id="help-quarantined">Recipient deliveries from the displayed receipt hour that message trace reports as quarantined. This measures activity for that hour. It has no failure threshold.</dd>
             <dt>Quarantine rate</dt><dd id="help-quarantine-rate">Quarantined recipient deliveries divided by all recipient deliveries in the displayed receipt hour. A dash means the denominator is zero or unavailable. Changes are shown in percentage points.</dd>
             <dt>Spam-filtered deliveries</dt><dd id="help-spam-filtered">Recipient deliveries from the displayed receipt hour that message trace reports as filtered as spam. This count has no failure threshold.</dd>
-            <dt>Trace interval</dt><dd id="help-trace-range">The displayed range is the receipt period covered by the query. Transport uses intervals between successful runs. Quarantine uses a complete receipt hour after the configured grace period. Times use the monitor's configured time zone.</dd>
-            <dt>Transport observations</dt><dd id="help-transport-facts">Recipient counts and pending ages come from the trace interval and rechecks. Deferred and connector counts come from the bounded detail sample. Counts are available only after the relevant query completes.</dd>
+            <dt>Trace interval</dt><dd id="help-trace-range">The displayed range is the receipt period covered by the query. Transport uses the last 15 minutes and the pending queue uses the last 60 minutes, both ending at the run start. Quarantine uses a complete receipt hour after the configured grace period. Rolling snapshots can overlap; they are never added into traffic totals. Times use the monitor's configured time zone.</dd>
+            <dt>Transport observations</dt><dd id="help-transport-facts">Transport recipient counts describe the 15-minute receipt window. Pending ages and the pending-age check use the 60-minute queue. Deferred and connector counts come from the bounded transport detail sample. Measurements require a complete query of their own scope.</dd>
           </dl>
         </div>
         <div><h3>History measurements</h3>
@@ -100,7 +102,9 @@
             <dt>Service group performance</dt><dd id="help-group-performance">Passed checks divided by executed checks in each group over the selected period. Failed, Timeout and Mismatch count as failures. Skipped checks are excluded.</dd>
             <dt>Average response time</dt><dd id="help-response-history">Mean of successful measurements for each local calendar day. Use the legend to show or hide categories. Gaps indicate missing measurements.</dd>
             <dt>Failed tests rate</dt><dd id="help-failure-rate">Failed, timed-out and mismatched checks divided by all executed checks. Includes transport and quarantine checks. The graph shows each day's rate and the heading shows the rate for the selected period. Skipped checks are excluded.</dd>
-            <dt>Transport per run</dt><dd id="help-transport-history">Highest measured count per local calendar day from the tenant pending scan and the intervals between transport runs. Legends identify message counts and recipient delivery counts.</dd>
+            <dt>Rolling transport and queue</dt><dd id="help-transport-history">Highest snapshot count per local calendar day, separately for 15-minute transport and the 60-minute pending queue. Overlapping snapshots are never summed. Counts can fall because receipts leave the lookback window, so a decrease does not establish delivery. Legends identify scope and message or recipient counts.</dd>
+            <dt>Pending queue age history</dt><dd id="help-queue-age-history">Daily peaks of the oldest pending age and the per-snapshot average pending age, in seconds, from complete 60-minute queue snapshots. The two peaks can come from different snapshots. Empty queues have no age observation and appear as gaps when no pending ages were measured that day.</dd>
+            <dt>Historical intervals and full scans</dt><dd id="help-interval-history">Earlier versions used receipt intervals between successful runs and full trace-retention scans for pending messages. Their daily peaks retain those original scopes. They are never merged with rolling snapshot counts or used as the prior value of a rolling delta.</dd>
             <dt>Hourly quarantine and transport</dt><dd id="help-hourly-history">Highest complete hourly recipient delivery count per local calendar day. Each receipt hour contributes its latest complete collection. Earlier versions' hourly transport data is included when available.</dd>
             <dt>Legacy synthetic probes</dt><dd id="help-legacy-history">Daily peaks from older checks that tracked the synthetic monitor messages. These measurements remain available for periods that contain them.</dd>
             <dt>Run coverage</dt><dd id="help-coverage">Non-operational run counts use the respective recorded delivery and mailbox service statuses. Interrupted runs and skipped checks are counted separately. Missing scheduled runs use the current schedule from the first retained run, excluding off-hours.</dd>
@@ -187,10 +191,16 @@
           <p class="chart-hint" id="failure-hint"></p>
         </section>
         <section class="sk-card sk-card--flat chart-panel" id="transport-history" aria-labelledby="transport-history-title">
-          <h3 class="sk-card__title" id="transport-history-title" data-help="transport-history" tabindex="0">Transport per run</h3>
-          <p class="subtle">Daily peaks from the tenant pending scan and transport checks between runs.</p>
+          <h3 class="sk-card__title" id="transport-history-title" data-help="transport-history" tabindex="0">Rolling transport and queue</h3>
+          <p class="subtle">Daily snapshot peaks: transport 15 minutes, pending queue 60 minutes. Overlapping snapshots are not summed.</p>
           <div id="transport-chart" class="chart"></div>
-          <div id="transport-legend" class="legend" role="group" aria-label="Show or hide per-run transport series"></div>
+          <div id="transport-legend" class="legend" role="group" aria-label="Show or hide rolling transport and queue series"></div>
+        </section>
+        <section class="sk-card sk-card--flat chart-panel" aria-labelledby="queue-age-title">
+          <h3 class="sk-card__title" id="queue-age-title" data-help="queue-age-history" tabindex="0">Pending queue age</h3>
+          <p class="subtle">Daily peaks of oldest and average pending age in the 60-minute queue, in seconds.</p>
+          <div id="queue-age-chart" class="chart"></div>
+          <div id="queue-age-legend" class="legend" role="group" aria-label="Show or hide pending age series"></div>
         </section>
         <section class="sk-card sk-card--flat chart-panel" aria-labelledby="hourly-title">
           <h3 class="sk-card__title" id="hourly-title" data-help="hourly-history" tabindex="0">Hourly quarantine and transport</h3>
@@ -199,6 +209,12 @@
           <div id="hourly-legend" class="legend" role="group" aria-label="Show or hide hourly quarantine and transport series"></div>
         </section>
       </div>
+      <details class="history-details" id="interval-history" hidden>
+        <summary>Historical intervals and full scans</summary>
+        <p class="subtle" data-help="interval-history" tabindex="0">Daily peaks from earlier versions, kept separate from rolling snapshots.</p>
+        <div id="interval-chart" class="chart"></div>
+        <div id="interval-legend" class="legend" role="group" aria-label="Show or hide historical interval and full-scan series"></div>
+      </details>
       <details class="history-details" id="probe-history" hidden>
         <summary>Legacy synthetic probes</summary>
         <p class="subtle">Daily peaks from historical synthetic probes.</p>
@@ -220,10 +236,11 @@
         <div class="sk-card sk-card--flat trace-group" id="transport-kpis">
           <h3 class="sk-card__title">Exchange Online transport</h3>
           <div class="tenant-queue" id="tenant-queue" data-help="check-TenantQueueQuery" tabindex="0" role="group" aria-labelledby="tenant-queue-label">
-            <h4 id="tenant-queue-label">Tenant pending messages</h4>
+            <h4 id="tenant-queue-label">Pending messages · last 60 minutes</h4>
             <div class="queue-reading"><strong class="queue-count">—</strong><small class="trace-change"></small><span class="spark" aria-hidden="true"></span></div>
             <p class="queue-source chart-hint"></p>
           </div>
+          <dl class="transport-metrics" id="queue-age-metrics" aria-label="Pending queue ages"></dl>
           <p class="trace-window chart-hint" data-help="trace-range" tabindex="0"></p>
           <dl class="transport-metrics"></dl>
           <p class="trace-facts chart-hint" data-help="transport-facts" tabindex="0"></p>

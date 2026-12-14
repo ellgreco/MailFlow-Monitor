@@ -8,8 +8,8 @@ function Get-WorkerChecks([string]$Role) {
         Calendar { 'CalendarCreate'; 'Calendar'; 'CalendarDelete' }
         Contacts { 'ContactCreate'; 'Contacts'; 'ContactDelete' }
         Cleanup { 'MailCleanup' }
-        Transport { 'TraceQuery'; 'TransportPending'; 'TransportDelivery'; 'TransportCoverage'; 'TransportDetails' }
-        TenantQueue { 'TenantQueueQuery' }
+        Transport { 'TraceQuery'; 'TransportDelivery'; 'TransportCoverage'; 'TransportDetails' }
+        TenantQueue { 'TenantQueueQuery'; 'TransportPending' }
         Quarantine { 'QuarantineQuery'; 'QuarantineDisposition' }
         default { throw 'Unknown worker role.' }
     }
@@ -222,6 +222,14 @@ function Merge-ServiceWorker([string]$Role,$State,[string]$EndState,[string]$Tim
         $detail=if ($TimeoutReason) { $TimeoutReason } else { 'Worker did not complete normally.' }
         Set-Check $owned[-1] $(if ($EndState -eq 'TimedOut') {'Timeout'} else {'Failed'}) $detail
     }
+    if ($Role -eq 'TenantQueue' -and ($EndState -ne 'Completed' -or $checks.TenantQueueQuery.Status -ne 'Passed')) {
+        $result.TenantQueue = $null
+        if ($EndState -ne 'Completed' -and $checks.TenantQueueQuery.Status -eq 'Passed') {
+            $detail=if ($TimeoutReason) { $TimeoutReason } else { 'Queue worker did not complete normally.' }
+            Set-Check TenantQueueQuery $(if ($EndState -eq 'TimedOut') {'Timeout'} else {'Failed'}) $detail
+        }
+        Set-Check TransportPending Skipped 'The one-hour pending query did not complete; pending age is unavailable.'
+    }
     if ($valid) {
         foreach ($diag in @($report.Diagnostics)) { if ($diag) { $result.Diagnostics.Add($diag) } }
         $fields=switch ($Role) {
@@ -244,6 +252,13 @@ function Merge-ServiceWorker([string]$Role,$State,[string]$EndState,[string]$Tim
     $result.Workers[$Role]=[ordered]@{State=$EndState;StartedUtc=$State.StartedUtc;FinishedUtc=[datetimeoffset]::UtcNow.ToString('o');DurationSeconds=(Get-Elapsed $State.Clock)}
     Write-Log "Finished $Role worker: $EndState."
 }
+function Set-UnstartedWorkerChecks([string]$Role,[string]$Status,[string]$Detail) {
+    foreach ($key in @(Get-WorkerChecks $Role)) {
+        if ($Role -eq 'TenantQueue' -and $key -eq 'TransportPending') {
+            Set-Check $key Skipped 'The one-hour pending query did not start; pending age is unavailable.'
+        } else { Set-Check $key $Status $Detail }
+    }
+}
 function Invoke-ParallelMonitoring {
     $workerDir=Join-Path $LogDirectory ('.workers-'+$testId)
     if (Test-Path -LiteralPath $workerDir) { throw 'Worker directory already exists.' }
@@ -265,13 +280,13 @@ function Invoke-ParallelMonitoring {
                     if ($checks.SMTP.Status -ne 'Passed' -or $checks.GraphMail.Status -ne 'Passed') { Set-Check MailCleanup Skipped 'SMTP or Graph verification failed.'; $done[$role]=$true; continue }
                 }
                 if ($cycle.Elapsed.TotalSeconds -ge $deadline) {
-                    foreach ($key in @(Get-WorkerChecks $role)) { Set-Check $key Timeout 'Global worker budget exhausted before start.' }
+                    Set-UnstartedWorkerChecks $role Timeout 'Global worker budget exhausted before start.'
                     $done[$role]=$true; continue
                 }
                 try { $active[$role]=Start-ServiceWorker $role $coordinatorDeadlineUtc }
                 catch {
                     Write-FailureDiagnostic $role StartWorker $_
-                    foreach ($key in @(Get-WorkerChecks $role)) { Set-Check $key Failed 'Unable to start worker.' }
+                    Set-UnstartedWorkerChecks $role Failed 'Unable to start worker.'
                     $done[$role]=$true
                 }
             }
