@@ -189,6 +189,12 @@ th:last-child, td:last-child, .history-details td:not(:first-child), .history-de
 .pill.failed, .pill.timeout, .pill.mismatch { background: var(--sk-color-status-danger-surface); }
 .pill.stale, .pill.degraded { background: var(--sk-color-status-warning-surface); }
 .pill.skipped, .pill.pending { background: var(--sk-color-status-neutral-surface); }
+#dns-monitoring .dns-summary { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sk-space-8) var(--sk-space-16); margin-block: var(--sk-space-12); }
+#dns-monitoring .dns-summary p { margin: 0; }
+#dns-monitoring .dns-reason { display: block; margin-block-start: var(--sk-space-4); max-inline-size: 42rem; color: var(--sk-color-text-secondary); font-size: var(--sk-font-size-body-xs); line-height: var(--sk-line-height-body-xs); white-space: normal; }
+#dns-monitoring .dns-evidence th:last-child, #dns-monitoring .dns-evidence td:last-child { text-align: start; white-space: normal; overflow-wrap: anywhere; }
+#dns-monitoring .dns-evidence code { white-space: pre-wrap; overflow-wrap: anywhere; font-size: var(--sk-font-size-body-xs); }
+#dns-monitoring .pill.unknown { color: var(--sk-color-status-neutral-text); background: var(--sk-color-status-neutral-surface); }
 .site-footer { padding-block: var(--sk-space-16); border-block-start: 1px solid var(--sk-color-border-default); font-size: var(--sk-font-size-body-xs); }
 .footer-content, .footer-links { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sk-space-8) var(--sk-space-16); }
 .footer-content { justify-content: space-between; }

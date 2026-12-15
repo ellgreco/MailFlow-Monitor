@@ -4,9 +4,9 @@
   "DisplayTimeZone": "Europe/Stockholm",
   "StartedUtc": "2026-12-04T19:00:00Z",
   "Schedule": {
+    "MaxRunSeconds": 540,
     "StartTime": "07:00",
     "EndTime": "20:00",
-    "MaxRunSeconds": 540,
     "IntervalMinutes": 10,
     "TimeZone": "Europe/Stockholm"
   },
@@ -21,108 +21,108 @@
   "Checks": {
     "SMTP": {
       "Status": "Passed",
-      "DurationSeconds": 0.326,
-      "CheckedUtc": null
+      "CheckedUtc": null,
+      "DurationSeconds": 0.326
     },
     "GraphAuthentication": {
       "Status": "Passed",
-      "DurationSeconds": 0.181,
-      "CheckedUtc": null
+      "CheckedUtc": null,
+      "DurationSeconds": 0.181
     },
     "GraphMailAccess": {
       "Status": "Passed",
-      "DurationSeconds": 0.084,
-      "CheckedUtc": null
+      "CheckedUtc": null,
+      "DurationSeconds": 0.084
     },
     "GraphMail": {
       "Status": "Passed",
-      "DurationSeconds": 10.665,
-      "CheckedUtc": null
+      "CheckedUtc": null,
+      "DurationSeconds": 10.665
     },
     "IMAPAuthentication": {
       "Status": "Passed",
-      "DurationSeconds": 0.877,
-      "CheckedUtc": null
+      "CheckedUtc": null,
+      "DurationSeconds": 0.877
     },
     "IMAPMail": {
       "Status": "Passed",
-      "DurationSeconds": 10.782,
-      "CheckedUtc": null
+      "CheckedUtc": null,
+      "DurationSeconds": 10.782
     },
     "MailCleanup": {
       "Status": "Passed",
-      "DurationSeconds": 0.309,
-      "CheckedUtc": null
+      "CheckedUtc": null,
+      "DurationSeconds": 0.309
     },
     "CalendarCreate": {
       "Status": "Passed",
-      "DurationSeconds": 0.204,
-      "CheckedUtc": null
+      "CheckedUtc": null,
+      "DurationSeconds": 0.204
     },
     "Calendar": {
       "Status": "Passed",
-      "DurationSeconds": 0.132,
-      "CheckedUtc": null
+      "CheckedUtc": null,
+      "DurationSeconds": 0.132
     },
     "CalendarDelete": {
       "Status": "Passed",
-      "DurationSeconds": 0.251,
-      "CheckedUtc": null
+      "CheckedUtc": null,
+      "DurationSeconds": 0.251
     },
     "ContactCreate": {
       "Status": "Passed",
-      "DurationSeconds": 0.178,
-      "CheckedUtc": null
+      "CheckedUtc": null,
+      "DurationSeconds": 0.178
     },
     "Contacts": {
       "Status": "Passed",
-      "DurationSeconds": 0.121,
-      "CheckedUtc": null
+      "CheckedUtc": null,
+      "DurationSeconds": 0.121
     },
     "ContactDelete": {
       "Status": "Failed",
-      "DurationSeconds": 0.226,
-      "CheckedUtc": "2026-12-04T19:00:16Z"
+      "CheckedUtc": "2026-12-04T19:00:16.0000000+00:00",
+      "DurationSeconds": 0.226
     },
     "TraceQuery": {
       "Status": "Passed",
-      "DurationSeconds": 0.832,
-      "CheckedUtc": null
+      "CheckedUtc": null,
+      "DurationSeconds": 0.832
     },
     "TransportPending": {
       "Status": "Failed",
-      "DurationSeconds": null,
-      "CheckedUtc": "2026-12-04T19:00:16Z"
+      "CheckedUtc": "2026-12-04T19:00:16.0000000+00:00",
+      "DurationSeconds": null
     },
     "TransportDelivery": {
       "Status": "Passed",
-      "DurationSeconds": null,
-      "CheckedUtc": null
+      "CheckedUtc": null,
+      "DurationSeconds": null
     },
     "TransportCoverage": {
       "Status": "Passed",
-      "DurationSeconds": null,
-      "CheckedUtc": null
+      "CheckedUtc": null,
+      "DurationSeconds": null
     },
     "TransportDetails": {
       "Status": "Passed",
-      "DurationSeconds": 0.719,
-      "CheckedUtc": null
+      "CheckedUtc": null,
+      "DurationSeconds": 0.719
     },
     "QuarantineQuery": {
       "Status": "Passed",
-      "DurationSeconds": 0.602,
-      "CheckedUtc": null
+      "CheckedUtc": null,
+      "DurationSeconds": 0.602
     },
     "QuarantineDisposition": {
       "Status": "Passed",
-      "DurationSeconds": null,
-      "CheckedUtc": null
+      "CheckedUtc": null,
+      "DurationSeconds": null
     },
     "TenantQueueQuery": {
       "Status": "Passed",
-      "DurationSeconds": 3.18,
-      "CheckedUtc": null
+      "CheckedUtc": null,
+      "DurationSeconds": 3.18
     }
   },
   "Groups": [
@@ -141,7 +141,7 @@
       "Children": []
     },
     {
-      "LastCheckedUtc": "2026-12-04T19:00:16Z",
+      "LastCheckedUtc": "2026-12-04T19:00:16.0000000+00:00",
       "Id": "ExchangeOnline",
       "Label": "Exchange Online mailbox services",
       "Status": "Degraded",
@@ -213,7 +213,7 @@
           "Children": []
         },
         {
-          "LastCheckedUtc": "2026-12-04T19:00:16Z",
+          "LastCheckedUtc": "2026-12-04T19:00:16.0000000+00:00",
           "Id": "Contacts",
           "Label": "Contacts",
           "Status": "Degraded",
@@ -231,7 +231,7 @@
       ]
     },
     {
-      "LastCheckedUtc": "2026-12-04T19:00:16Z",
+      "LastCheckedUtc": "2026-12-04T19:00:16.0000000+00:00",
       "Id": "Transport",
       "Label": "Exchange Online transport",
       "Status": "Degraded",
@@ -270,9 +270,9 @@
     "Complete": true,
     "WindowKind": "Rolling",
     "LookbackMinutes": 15,
-    "WindowStartUtc": "2026-12-04T18:45:00Z",
-    "WindowEndUtc": "2026-12-04T19:00:00Z",
-    "CollectedUtc": "2026-12-04T19:00:04Z",
+    "WindowStartUtc": "2026-12-04T18:45:00.0000000+00:00",
+    "WindowEndUtc": "2026-12-04T19:00:00.0000000+00:00",
+    "CollectedUtc": "2026-12-04T19:00:04.0000000+00:00",
     "Total": 62,
     "Pending": 4,
     "PendingMessages": 3,
@@ -289,83 +289,301 @@
   "Quarantine": {
     "Scope": "Tenant",
     "Complete": true,
-    "WindowStartUtc": "2026-12-04T17:00:00Z",
-    "WindowEndUtc": "2026-12-04T18:00:00Z",
-    "CollectedUtc": "2026-12-04T19:00:00Z",
+    "WindowStartUtc": "2026-12-04T17:00:00.0000000+00:00",
+    "WindowEndUtc": "2026-12-04T18:00:00.0000000+00:00",
+    "CollectedUtc": "2026-12-04T19:00:00.0000000+00:00",
     "Total": 405.0,
     "Quarantined": 9.0,
     "FilteredAsSpam": 2.0
   },
   "TraceEnabled": true,
   "Workers": {
-    "GraphMail": {
-      "DurationSeconds": 10.665,
-      "StartedUtc": "2026-12-04T19:00:00Z",
+    "IMAP": {
+      "StartedUtc": "2026-12-04T19:00:00.0000000+00:00",
+      "FinishedUtc": "2026-12-04T19:00:16.0000000+00:00",
       "State": "Completed",
-      "FinishedUtc": "2026-12-04T19:00:16Z"
+      "DurationSeconds": 10.782
     },
     "Cleanup": {
-      "DurationSeconds": 0.309,
-      "StartedUtc": "2026-12-04T19:00:00Z",
+      "StartedUtc": "2026-12-04T19:00:00.0000000+00:00",
+      "FinishedUtc": "2026-12-04T19:00:16.0000000+00:00",
       "State": "Completed",
-      "FinishedUtc": "2026-12-04T19:00:16Z"
+      "DurationSeconds": 0.309
+    },
+    "GraphMail": {
+      "StartedUtc": "2026-12-04T19:00:00.0000000+00:00",
+      "FinishedUtc": "2026-12-04T19:00:16.0000000+00:00",
+      "State": "Completed",
+      "DurationSeconds": 10.665
     },
     "Quarantine": {
-      "DurationSeconds": 0.8,
-      "StartedUtc": "2026-12-04T19:00:00Z",
+      "StartedUtc": "2026-12-04T19:00:00.0000000+00:00",
+      "FinishedUtc": "2026-12-04T19:00:16.0000000+00:00",
       "State": "Completed",
-      "FinishedUtc": "2026-12-04T19:00:16Z"
-    },
-    "IMAP": {
-      "DurationSeconds": 10.782,
-      "StartedUtc": "2026-12-04T19:00:00Z",
-      "State": "Completed",
-      "FinishedUtc": "2026-12-04T19:00:16Z"
-    },
-    "Contacts": {
-      "DurationSeconds": 0.525,
-      "StartedUtc": "2026-12-04T19:00:00Z",
-      "State": "Completed",
-      "FinishedUtc": "2026-12-04T19:00:16Z"
-    },
-    "Transport": {
-      "DurationSeconds": 2.2,
-      "StartedUtc": "2026-12-04T19:00:00Z",
-      "State": "Completed",
-      "FinishedUtc": "2026-12-04T19:00:16Z"
+      "DurationSeconds": 0.8
     },
     "Calendar": {
-      "DurationSeconds": 0.587,
-      "StartedUtc": "2026-12-04T19:00:00Z",
+      "StartedUtc": "2026-12-04T19:00:00.0000000+00:00",
+      "FinishedUtc": "2026-12-04T19:00:16.0000000+00:00",
       "State": "Completed",
-      "FinishedUtc": "2026-12-04T19:00:16Z"
-    },
-    "SMTP": {
-      "DurationSeconds": 0.326,
-      "StartedUtc": "2026-12-04T19:00:00Z",
-      "State": "Completed",
-      "FinishedUtc": "2026-12-04T19:00:16Z"
+      "DurationSeconds": 0.587
     },
     "TenantQueue": {
-      "DurationSeconds": 3.18,
-      "StartedUtc": "2026-12-04T19:00:00Z",
+      "StartedUtc": "2026-12-04T19:00:00.0000000+00:00",
+      "FinishedUtc": "2026-12-04T19:00:05.0000000+00:00",
       "State": "Completed",
-      "FinishedUtc": "2026-12-04T19:00:05Z"
+      "DurationSeconds": 3.18
+    },
+    "Transport": {
+      "StartedUtc": "2026-12-04T19:00:00.0000000+00:00",
+      "FinishedUtc": "2026-12-04T19:00:16.0000000+00:00",
+      "State": "Completed",
+      "DurationSeconds": 2.2
+    },
+    "Contacts": {
+      "StartedUtc": "2026-12-04T19:00:00.0000000+00:00",
+      "FinishedUtc": "2026-12-04T19:00:16.0000000+00:00",
+      "State": "Completed",
+      "DurationSeconds": 0.525
+    },
+    "SMTP": {
+      "StartedUtc": "2026-12-04T19:00:00.0000000+00:00",
+      "FinishedUtc": "2026-12-04T19:00:16.0000000+00:00",
+      "State": "Completed",
+      "DurationSeconds": 0.326
     }
   },
   "TenantQueue": {
     "Complete": true,
     "WindowKind": "Rolling",
     "LookbackMinutes": 60,
-    "WindowStartUtc": "2026-12-04T18:00:00Z",
-    "WindowEndUtc": "2026-12-04T19:00:00Z",
-    "CollectedUtc": "2026-12-04T19:00:05Z",
+    "WindowStartUtc": "2026-12-04T18:00:00.0000000+00:00",
+    "WindowEndUtc": "2026-12-04T19:00:00.0000000+00:00",
+    "CollectedUtc": "2026-12-04T19:00:05.0000000+00:00",
     "PendingMessages": 14,
     "PendingRecipients": 18,
     "Stuck": 3,
     "StuckAfterMinutes": 30,
     "OldestPendingSeconds": 2350.0,
     "AveragePendingSeconds": 1292.5
+  },
+  "Dns": {
+    "Enabled": true,
+    "Status": "Degraded",
+    "CheckedUtc": "2026-12-04T19:00:12.0000000+00:00",
+    "FinishedUtc": "2026-12-04T19:00:16.0000000+00:00",
+    "ExpiresUtc": "2026-12-05T06:02:30.0000000+00:00",
+    "Domains": [
+      {
+        "Domain": "example.com",
+        "Status": "Operational",
+        "CheckedUtc": "2026-12-04T19:00:16.0000000+00:00",
+        "Checks": {
+          "MX": {
+            "Status": "Passed",
+            "Code": "MxValid",
+            "Detail": "MX records and target addresses were validated.",
+            "DurationSeconds": 0.05,
+            "CheckedUtc": "2026-12-04T19:00:16.0000000+00:00"
+          },
+          "SPF": {
+            "Status": "Passed",
+            "Code": "SpfValid",
+            "Detail": "One SPF record was found and its published syntax was validated.",
+            "DurationSeconds": 0.05,
+            "CheckedUtc": "2026-12-04T19:00:16.0000000+00:00"
+          },
+          "DMARC": {
+            "Status": "Passed",
+            "Code": "DmarcValid",
+            "Detail": "An applicable DMARC policy was found and validated.",
+            "DurationSeconds": 0.05,
+            "CheckedUtc": "2026-12-04T19:00:16.0000000+00:00"
+          }
+        },
+        "Records": [
+          {
+            "Type": "MX",
+            "Name": "example.com",
+            "Value": "10 mx1.example.com."
+          },
+          {
+            "Type": "SPF",
+            "Name": "example.com",
+            "Value": "v=spf1 ip4:192.0.2.0/24 -all"
+          },
+          {
+            "Type": "DMARC",
+            "Name": "_dmarc.example.com",
+            "Value": "v=DMARC1; p=reject; rua=mailto:dmarc@example.com"
+          }
+        ]
+      },
+      {
+        "Domain": "example.org",
+        "Status": "Operational",
+        "CheckedUtc": "2026-12-04T19:00:16.0000000+00:00",
+        "Checks": {
+          "MX": {
+            "Status": "Passed",
+            "Code": "MxValid",
+            "Detail": "MX records and target addresses were validated.",
+            "DurationSeconds": 0.05,
+            "CheckedUtc": "2026-12-04T19:00:16.0000000+00:00"
+          },
+          "SPF": {
+            "Status": "Passed",
+            "Code": "SpfValid",
+            "Detail": "One SPF record was found and its published syntax was validated.",
+            "DurationSeconds": 0.05,
+            "CheckedUtc": "2026-12-04T19:00:16.0000000+00:00"
+          },
+          "DMARC": {
+            "Status": "Passed",
+            "Code": "DmarcValid",
+            "Detail": "An applicable DMARC policy was found and validated.",
+            "DurationSeconds": 0.05,
+            "CheckedUtc": "2026-12-04T19:00:16.0000000+00:00"
+          }
+        },
+        "Records": [
+          {
+            "Type": "MX",
+            "Name": "example.org",
+            "Value": "10 mx1.example.org."
+          },
+          {
+            "Type": "SPF",
+            "Name": "example.org",
+            "Value": "v=spf1 ip4:192.0.2.0/24 -all"
+          },
+          {
+            "Type": "DMARC",
+            "Name": "_dmarc.example.org",
+            "Value": "v=DMARC1; p=none; sp=quarantine; rua=mailto:dmarc@example.org"
+          }
+        ]
+      },
+      {
+        "Domain": "example.net",
+        "Status": "Degraded",
+        "CheckedUtc": "2026-12-04T19:00:16.0000000+00:00",
+        "Checks": {
+          "MX": {
+            "Status": "Passed",
+            "Code": "MxValid",
+            "Detail": "MX records and target addresses were validated.",
+            "DurationSeconds": 0.05,
+            "CheckedUtc": "2026-12-04T19:00:16.0000000+00:00"
+          },
+          "SPF": {
+            "Status": "Failed",
+            "Code": "SpfMultiple",
+            "Detail": "More than one SPF record was found.",
+            "DurationSeconds": 0.05,
+            "CheckedUtc": "2026-12-04T19:00:16.0000000+00:00"
+          },
+          "DMARC": {
+            "Status": "Failed",
+            "Code": "DmarcMissing",
+            "Detail": "No applicable DMARC policy was found after policy discovery.",
+            "DurationSeconds": 0.05,
+            "CheckedUtc": "2026-12-04T19:00:16.0000000+00:00"
+          }
+        },
+        "Records": [
+          {
+            "Type": "MX",
+            "Name": "example.net",
+            "Value": "10 mx1.example.net."
+          },
+          {
+            "Type": "SPF",
+            "Name": "example.net",
+            "Value": "v=spf1 ip4:192.0.2.0/24 -all"
+          },
+          {
+            "Type": "SPF",
+            "Name": "example.net",
+            "Value": "v=spf1 ip4:198.51.100.0/24 -all"
+          }
+        ]
+      },
+      {
+        "Domain": "alerts.example.org",
+        "Status": "Operational",
+        "CheckedUtc": "2026-12-04T19:00:16.0000000+00:00",
+        "Checks": {
+          "MX": {
+            "Status": "Passed",
+            "Code": "MxValid",
+            "Detail": "MX records and target addresses were validated.",
+            "DurationSeconds": 0.05,
+            "CheckedUtc": "2026-12-04T19:00:16.0000000+00:00"
+          },
+          "SPF": {
+            "Status": "Passed",
+            "Code": "SpfValid",
+            "Detail": "One SPF record was found and its published syntax was validated.",
+            "DurationSeconds": 0.05,
+            "CheckedUtc": "2026-12-04T19:00:16.0000000+00:00"
+          },
+          "DMARC": {
+            "Status": "Passed",
+            "Code": "DmarcInherited",
+            "Detail": "An applicable DMARC policy was found at a parent domain.",
+            "DurationSeconds": 0.05,
+            "CheckedUtc": "2026-12-04T19:00:16.0000000+00:00"
+          }
+        },
+        "Records": [
+          {
+            "Type": "MX",
+            "Name": "alerts.example.org",
+            "Value": "10 mx1.alerts.example.org."
+          },
+          {
+            "Type": "SPF",
+            "Name": "alerts.example.org",
+            "Value": "v=spf1 ip4:192.0.2.0/24 -all"
+          },
+          {
+            "Type": "DMARC",
+            "Name": "_dmarc.example.org",
+            "Value": "v=DMARC1; p=none; sp=quarantine; rua=mailto:dmarc@example.org"
+          }
+        ]
+      },
+      {
+        "Domain": "mail.example.com",
+        "Status": "Unknown",
+        "CheckedUtc": "2026-12-04T19:00:16.0000000+00:00",
+        "Checks": {
+          "MX": {
+            "Status": "Timeout",
+            "Code": "DnsTimeout",
+            "Detail": "The DNS lookup timed out; record presence is unavailable.",
+            "DurationSeconds": 5.0,
+            "CheckedUtc": "2026-12-04T19:00:16.0000000+00:00"
+          },
+          "SPF": {
+            "Status": "Timeout",
+            "Code": "DnsTimeout",
+            "Detail": "The DNS lookup timed out; record presence is unavailable.",
+            "DurationSeconds": 5.0,
+            "CheckedUtc": "2026-12-04T19:00:16.0000000+00:00"
+          },
+          "DMARC": {
+            "Status": "Timeout",
+            "Code": "DnsTimeout",
+            "Detail": "The DNS lookup timed out; record presence is unavailable.",
+            "DurationSeconds": 5.0,
+            "CheckedUtc": "2026-12-04T19:00:16.0000000+00:00"
+          }
+        },
+        "Records": []
+      }
+    ]
   },
   "EndToEnd": {
     "Status": "Operational",

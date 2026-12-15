@@ -8,6 +8,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+import zipfile
 from contextlib import redirect_stdout
 from unittest.mock import call, patch
 from urllib.parse import parse_qs, urlsplit
@@ -16,6 +17,9 @@ SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "publish-release.py"
 SPEC = importlib.util.spec_from_file_location("mailflow_publish_release", SCRIPT)
 publisher = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(publisher)
+BUILD_SPEC = importlib.util.spec_from_file_location("mailflow_build_release", SCRIPT.with_name("build-release.py"))
+builder = importlib.util.module_from_spec(BUILD_SPEC)
+BUILD_SPEC.loader.exec_module(builder)
 
 ENDPOINT = "repos/example/MailFlow-Monitor"
 TAG = "v4.4.5"
@@ -286,6 +290,81 @@ class ReleasePublicationTests(unittest.TestCase):
             result = publisher.api(f"{ENDPOINT}/releases/{RELEASE_ID}", method="DELETE")
         self.assertIsNone(result)
         self.assertIn("DELETE", runner.call_args.args[0])
+
+
+class ReleasePackageTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix="release-package-test-")
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name) / "source"
+        self.root.mkdir()
+        for name in builder.ROOT_FILES:
+            self.write(name, "source fixture\n")
+        for name in builder.DIRECTORIES:
+            (self.root / name).mkdir(exist_ok=True)
+        self.write("VERSION", "4.6.0\n")
+        self.write("lib/Invoke-MailServices.ps1", "@{Version='4.6.0'}\n")
+        self.write("lib/MonitorWatchdog.ps1", "@{Version='4.6.0'}\n")
+        self.write("lib/Statistics.ps1", "if ($report.Version -gt [version]'4.6.0') { return }\n")
+        self.write("example-status.html", "<span>Version 4.6.0</span>\n")
+        self.template = (
+            "; MailFlow Monitor 4.6.0\n[SMTP]\nServer=smtp.example.com\n"
+            "FromAddress=sender@example.com\nPassword=REPLACE_ME\n"
+            "[Mailbox]\nAddress=monitor@example.com\n[DNS]\nEnabled=false\n"
+            "Domains=example.com,example.org,alerts.example.net\n"
+        )
+        self.write("config.example.ini", self.template)
+        self.write("config.ini", "operator-private-configuration-must-not-be-packaged\n")
+        self.write("docs/OPERATIONS.md", "Installation fixture\n")
+        self.write("lib/DnsMonitoring.ps1", "# DNS monitoring fixture\n")
+        self.write("lib/DnsResolver.cs", "internal sealed class ResolverFixture {}\n")
+        self.write("tests/Test-DnsMonitoring.ps1", "# Offline resolver tests\n")
+        self.write("tests/Test-DnsStatus.ps1", "# Offline public DNS status tests\n")
+
+    def write(self, name, content):
+        path = self.root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content, encoding="utf-8")
+
+    def build(self, output):
+        with redirect_stdout(io.StringIO()):
+            return builder.build(self.root, Path(self.temp.name) / output)
+
+    def test_archive_contains_dns_runtime_and_suites_with_clean_starter_config(self):
+        archive, checksum = self.build("first")
+        with zipfile.ZipFile(archive) as bundle:
+            for name in ("lib/DnsMonitoring.ps1", "lib/DnsResolver.cs",
+                         "tests/Test-DnsMonitoring.ps1", "tests/Test-DnsStatus.ps1"):
+                self.assertEqual(bundle.read(name), (self.root / name).read_bytes())
+            self.assertEqual(bundle.read("config.ini"), self.template.encode())
+            self.assertNotEqual(bundle.read("config.ini"), (self.root / "config.ini").read_bytes())
+            self.assertEqual(bundle.getinfo("config.ini").external_attr >> 16 & 0o777, 0o600)
+            self.assertEqual(bundle.getinfo("lib/DnsResolver.cs").external_attr >> 16 & 0o777, 0o644)
+        self.assertEqual(checksum.read_text().strip(), f"{hashlib.sha256(archive.read_bytes()).hexdigest()}  {archive.name}")
+        # Source modification times must not change the published artifact digest.
+        os.utime(self.root / "lib/DnsResolver.cs", (1700000000, 1700000000))
+        rebuilt, _ = self.build("second")
+        self.assertEqual(rebuilt.read_bytes(), archive.read_bytes())
+
+    def test_missing_dns_runtime_or_suite_stops_packaging(self):
+        for name in ("lib/DnsMonitoring.ps1", "lib/DnsResolver.cs",
+                     "tests/Test-DnsMonitoring.ps1", "tests/Test-DnsStatus.ps1"):
+            with self.subTest(name=name):
+                path = self.root / name
+                content = path.read_bytes()
+                path.unlink()
+                try:
+                    with self.assertRaisesRegex(ValueError, "required in every release"):
+                        builder.source_files(self.root)
+                finally:
+                    path.write_bytes(content)
+
+    def test_release_template_rejects_non_example_dns_domains(self):
+        for domain in ("operator.invalid", "example.com.operator.invalid", "notexample.org"):
+            with self.subTest(domain=domain):
+                self.write("config.example.ini", self.template.replace("example.com,example.org,alerts.example.net", domain))
+                with self.assertRaisesRegex(ValueError, r"\[DNS\] Domains"):
+                    builder.validate_source(self.root, "4.6.0")
 
 
 if __name__ == "__main__":

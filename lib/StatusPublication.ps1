@@ -146,6 +146,173 @@ function ConvertTo-UtcTimestamp($Value) {
     if ($Value -is [datetime]) { return $Value.ToUniversalTime().ToString('o') }
     return [datetimeoffset]::Parse([string]$Value,[Globalization.CultureInfo]::InvariantCulture,[Globalization.DateTimeStyles]::AssumeUniversal).ToUniversalTime().ToString('o')
 }
+function ConvertTo-PublicDnsTime($Value) {
+    try { return (ConvertTo-UtcTimestamp $Value) } catch { return $null }
+}
+function ConvertTo-PublicDnsName($Value,[switch]$RecordName) {
+    if ($Value -isnot [string] -or $Value.Length -gt 254) { return $null }
+    $name=$Value.ToLowerInvariant()
+    if ($name.EndsWith('.')) { $name=$name.Substring(0,$name.Length-1) }
+    if (-not $name -or $name.Length -gt 253) { return $null }
+    $hostName=if ($RecordName -and $name.StartsWith('_dmarc.')) { $name.Substring(7) } else { $name }
+    foreach ($label in $hostName.Split('.')) {
+        if ($label -cnotmatch '^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$') { return $null }
+    }
+    return $name
+}
+function Get-PublicDnsDetail([string]$Code) {
+    # Worker diagnostics and configuration remain private. Publish fixed reasons only.
+    $messages=@{
+        Disabled='This DNS check is disabled.'
+        DeadlineExceeded='The DNS assessment did not complete before its deadline.'
+        DnsTimeout='The DNS lookup timed out; record presence is unavailable.'
+        DnsUnavailable='The DNS lookup did not return a usable response.'
+        DnsResponseInvalid='The DNS response could not be validated.'
+        DnsWorkLimit='The DNS assessment was incomplete.'
+        DnsConfigurationInvalid='The DNS assessment is unavailable.'
+        WorkerTimeout='The DNS worker timed out; current results are unavailable.'
+        WorkerUnavailable='The DNS worker did not return a complete result.'
+        MxValid='MX records and target addresses were validated.'
+        MxNull='The domain publishes a valid Null MX record and accepts no inbound mail.'
+        MxMissing='No explicit MX record was found.'
+        MxNullInvalid='The published Null MX record is not valid.'
+        MxTargetInvalid='An MX target is not a valid mail exchange name.'
+        MxTargetAlias='An MX target is a CNAME alias.'
+        MxTargetMissing='An MX target has no usable address record.'
+        SpfValid='One SPF record was found and its published syntax was validated.'
+        SpfMissing='No SPF record was found.'
+        SpfMultiple='More than one SPF record was found.'
+        SpfSyntax='The published SPF record has invalid syntax.'
+        DmarcValid='An applicable DMARC policy was found and validated.'
+        DmarcInherited='An applicable DMARC policy was found at a parent domain.'
+        DmarcMissing='No applicable DMARC policy was found after policy discovery.'
+        DmarcMultiple='More than one DMARC policy record was found.'
+        DmarcSyntax='The published DMARC policy has invalid syntax.'
+    }
+    if ($messages.ContainsKey($Code)) { return $messages[$Code] }
+    return $null
+}
+function ConvertTo-PublicDnsSnapshot($Snapshot) {
+    $public=[ordered]@{Enabled=$false;Status='Disabled';CheckedUtc=$null;FinishedUtc=$null;ExpiresUtc=$null;Domains=@()}
+    if ($null -eq $Snapshot -or ($Snapshot.Enabled -is [bool] -and -not $Snapshot.Enabled)) { return $public }
+    $public.Enabled=$true; $public.Status='Unknown'
+    $public.CheckedUtc=ConvertTo-PublicDnsTime $Snapshot.CheckedUtc
+    $public.FinishedUtc=ConvertTo-PublicDnsTime $Snapshot.FinishedUtc
+    $public.ExpiresUtc=ConvertTo-PublicDnsTime $Snapshot.ExpiresUtc
+    if ($Snapshot.Enabled -isnot [bool] -or $Snapshot.Domains -isnot [array] -or $Snapshot.Domains.Count -gt 250) { return $public }
+    $domains=[Collections.Generic.List[object]]::new()
+    $seen=[Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    $invalid=$false
+    foreach ($source in $Snapshot.Domains) {
+        $name=ConvertTo-PublicDnsName $source.Domain
+        if (-not $name -or -not $seen.Add($name)) { $invalid=$true; continue }
+        $domain=[ordered]@{Domain=$name;Status='Unknown';CheckedUtc=(ConvertTo-PublicDnsTime $source.CheckedUtc);Checks=[ordered]@{};Records=@()}
+        foreach ($kind in @('MX','SPF','DMARC')) {
+            $check=$source.Checks.$kind
+            $code=[string]$check.Code
+            $status=[string]$check.Status
+            $detail=Get-PublicDnsDetail $code
+            $wrongKind=($code -match '^Mx' -and $kind -ne 'MX') -or ($code -match '^Spf' -and $kind -ne 'SPF') -or ($code -match '^Dmarc' -and $kind -ne 'DMARC')
+            if (-not $detail -or $wrongKind -or $status -cnotin @('Passed','Failed','Timeout','Unknown','Skipped')) {
+                $code='DnsUnavailable'; $status='Unknown'; $detail=Get-PublicDnsDetail $code
+            }
+            $domain.Checks[$kind]=[ordered]@{Status=$status;Code=$code;Detail=$detail;DurationSeconds=(ConvertTo-StatNumber $check.DurationSeconds);CheckedUtc=(ConvertTo-PublicDnsTime $check.CheckedUtc)}
+        }
+        $records=[Collections.Generic.List[object]]::new()
+        $recordsValid=$source.Records -is [array] -and $source.Records.Count -le 64
+        if ($recordsValid) {
+            foreach ($record in $source.Records) {
+                $type=[string]$record.Type
+                $owner=ConvertTo-PublicDnsName $record.Name -RecordName
+                $value=$record.Value
+                $valid=$type -cin @('MX','SPF','DMARC') -and $owner -and $value -is [string] -and $value.Length -le 4096 -and $value.Replace([char]9,[char]32) -notmatch '\p{C}'
+                if ($valid -and $type -eq 'DMARC') {
+                    $policyOwner=if ($owner.StartsWith('_dmarc.')) { $owner.Substring(7) } else { '' }
+                    $valid=$policyOwner -and ($name -eq $policyOwner -or $name.EndsWith('.'+$policyOwner)) -and $value -cmatch '^(?i:v)[ \t]*=[ \t]*DMARC1(?:[ \t]*;|[ \t]*$)'
+                } elseif ($valid) {
+                    $valid=$owner -ceq $name
+                    if ($type -eq 'SPF') { $valid=$valid -and $value -match '^v=spf1(?:[ \t]|$)' }
+                    else {
+                        $mx=[regex]::Match($value,'^([0-9]{1,5}) +([^ ]+)$')
+                        $valid=$valid -and $mx.Success -and [int]$mx.Groups[1].Value -le 65535 -and
+                            ($mx.Groups[2].Value -eq '.' -or (ConvertTo-PublicDnsName $mx.Groups[2].Value))
+                    }
+                }
+                if ($valid) { $records.Add([ordered]@{Type=$type;Name=$owner;Value=$value}) }
+                else { $recordsValid=$false }
+            }
+        }
+        $domain.Records=@($records.ToArray())
+        $states=@($domain.Checks.Values | ForEach-Object { $_.Status })
+        if ($source.Status -cin @('Operational','Degraded','Unknown') -and $domain.CheckedUtc -and $recordsValid) { $domain.Status=[string]$source.Status }
+        if ($domain.Status -eq 'Operational' -and @($states | Where-Object { $_ -ne 'Passed' }).Count) {
+            $domain.Status=if ($states -contains 'Failed') { 'Degraded' } else { 'Unknown' }
+        }
+        $domains.Add($domain)
+    }
+    $public.Domains=@($domains.ToArray())
+    if (-not $invalid -and $domains.Count -and $Snapshot.Status -cin @('Operational','Degraded','Unknown')) { $public.Status=[string]$Snapshot.Status }
+    if ($public.Status -eq 'Operational') {
+        if (@($domains | Where-Object Status -eq 'Degraded').Count) { $public.Status='Degraded' }
+        elseif (@($domains | Where-Object Status -ne 'Operational').Count) { $public.Status='Unknown' }
+    }
+    return $public
+}
+function Get-DnsDisplayState($Snapshot,[datetimeoffset]$Now=[datetimeoffset]::UtcNow) {
+    if (-not $Snapshot.Enabled) { return @{Status='Disabled';Label='Disabled';Class='skipped';Message='DNS monitoring is disabled.';State='disabled'} }
+    $unavailable=@{Status='Unknown';Label='Unknown';Class='unknown';Message='Current DNS observations are unavailable.';State='unavailable'}
+    if (-not $Snapshot.CheckedUtc -or -not $Snapshot.FinishedUtc -or -not $Snapshot.ExpiresUtc -or -not $Snapshot.Domains.Count) { return $unavailable }
+    $checked=[datetimeoffset]$Snapshot.CheckedUtc; $finished=[datetimeoffset]$Snapshot.FinishedUtc; $expires=[datetimeoffset]$Snapshot.ExpiresUtc
+    if ($finished -lt $checked -or $expires -lt $finished -or $checked -gt $Now.AddMinutes(1) -or $finished -gt $Now.AddMinutes(1)) { return $unavailable }
+    if ($Now -ge $expires) { return @{Status='Unknown';Label='Unknown / stale';Class='stale';Message='DNS observations are stale. Showing last observed results.';State='stale'} }
+    return @{Status=$Snapshot.Status;Label=$Snapshot.Status;Class=$Snapshot.Status.ToLowerInvariant();Message='DNS results are current.';State='current'}
+}
+function Get-DnsStatusHtml($Snapshot,$DisplayZone,[datetimeoffset]$Now=[datetimeoffset]::UtcNow) {
+    $state=Get-DnsDisplayState $Snapshot $Now
+    $parts=[Collections.Generic.List[string]]::new()
+    $counts=if ($Snapshot.Enabled) {
+        '{0} domains · {1} operational · {2} degraded · {3} unknown' -f $Snapshot.Domains.Count,
+            @($Snapshot.Domains | Where-Object Status -eq 'Operational').Count,
+            @($Snapshot.Domains | Where-Object Status -eq 'Degraded').Count,
+            @($Snapshot.Domains | Where-Object Status -eq 'Unknown').Count
+    } else { '' }
+    $parts.Add("<div class='dns-summary'><span class='pill $($state.Class)' id='dns-status'>$($state.Label)</span><p class='chart-hint'>$counts</p></div>")
+    if ($Snapshot.Enabled -and $Snapshot.FinishedUtc) {
+        $stamp=[Net.WebUtility]::HtmlEncode((Format-MonitorTime $Snapshot.FinishedUtc $DisplayZone))
+        $parts.Add("<p class='chart-hint'>Last DNS check: <time datetime='$($Snapshot.FinishedUtc)'>$stamp</time></p>")
+    }
+    $parts.Add("<p class='chart-hint' id='dns-freshness' role='status'>$($state.Message)</p>")
+    $labels=@{MX='MX records';SPF='SPF record validation';DMARC='DMARC policy'}
+    $help=@{MX='dns-mx';SPF='dns-spf';DMARC='dns-dmarc'}
+    foreach ($domain in $Snapshot.Domains) {
+        $name=[Net.WebUtility]::HtmlEncode($domain.Domain)
+        $badge=if ($state.State -eq 'current') { $domain.Status } else { $state.Label }
+        $badgeClass=if ($state.State -eq 'current') { $domain.Status.ToLowerInvariant() } else { $state.Class }
+        $open=if ($domain.Status -ne 'Operational' -or $state.State -ne 'current') { ' open' } else { '' }
+        $passed=@($domain.Checks.Values | Where-Object Status -eq 'Passed').Count
+        $parts.Add("<details class='service-group' data-dns-group='$name' data-dns-status='$($domain.Status)'$open><summary><span class='group-label'>$name</span><span class='group-count'>$passed/3 passed</span><span class='pill group-status $badgeClass' data-dns-badge>$badge</span></summary><div class='group-content'>")
+        $stamp=[Net.WebUtility]::HtmlEncode((Format-MonitorTime $domain.CheckedUtc $DisplayZone))
+        $parts.Add("<p class='chart-hint'>Last checked: $stamp</p><div class='table-wrap'><table aria-label='$name DNS checks'><thead><tr><th scope='col'>DNS check</th><th scope='col'>Status</th><th scope='col'>Duration</th></tr></thead><tbody>")
+        foreach ($kind in @('MX','SPF','DMARC')) {
+            $check=$domain.Checks[$kind]; $css=$check.Status.ToLowerInvariant()
+            $detail=[Net.WebUtility]::HtmlEncode($check.Detail)
+            $duration=if ($null -eq $check.DurationSeconds) { '&mdash;' } else { ([double]$check.DurationSeconds).ToString('0.000',[Globalization.CultureInfo]::InvariantCulture)+' s' }
+            $parts.Add("<tr data-help='$($help[$kind])' tabindex='0'><th scope='row'>$($labels[$kind])</th><td><span class='pill $css'>$($check.Status)</span><small class='dns-reason'>$detail</small></td><td data-help='duration'>$duration</td></tr>")
+        }
+        $parts.Add('</tbody></table></div>')
+        if ($domain.Records.Count) {
+            $parts.Add("<details class='history-details'><summary>Observed records</summary><div class='table-wrap'><table class='dns-evidence' aria-label='$name observed DNS records'><thead><tr><th scope='col'>Type</th><th scope='col'>Name</th><th scope='col'>Value</th></tr></thead><tbody>")
+            foreach ($record in $domain.Records) {
+                $type=if ($record.Type -eq 'MX') { 'MX' } else { 'TXT ('+$record.Type+')' }
+                $owner=[Net.WebUtility]::HtmlEncode($record.Name); $value=[Net.WebUtility]::HtmlEncode($record.Value)
+                $parts.Add("<tr><th scope='row'>$type</th><td>$owner</td><td><code>$value</code></td></tr>")
+            }
+            $parts.Add('</tbody></table></div></details>')
+        } else { $parts.Add('<p class="chart-hint">No record values are available for this assessment.</p>') }
+        $parts.Add('</div></details>')
+    }
+    return ($parts -join [Environment]::NewLine)
+}
 function Get-PreviousServiceSuccess($Report) {
     if ((Get-ReportHealth $Report).Status -eq 'Operational') {
         return (ConvertTo-UtcTimestamp $Report.FinishedUtc)
@@ -227,7 +394,7 @@ function Publish-Status {
     # because a script data block is parsed as raw text even for application/json.
     $historyJson = $history | ConvertTo-Json -Depth 10 -Compress -EscapeHandling EscapeHtml
     Write-Atomic (Join-Path $StatusDirectory 'stats.json') $historyJson -Public
-    # No addresses, identifiers, mailbox data, tokens, server names or raw exceptions in public output.
+    # Mail data and diagnostics stay private. DNS exports only validated outcomes and observed records.
     $rows = [ordered]@{}
     foreach ($key in $checks.Keys) { $rows[$key] = @{ Status=$checks[$key].Status; DurationSeconds=$checks[$key].DurationSeconds; CheckedUtc=(ConvertTo-UtcTimestamp $checks[$key].CheckedUtc) } }
     foreach ($name in @($rows.Keys)) {
@@ -236,12 +403,13 @@ function Publish-Status {
     }
     $public = [ordered]@{ Status=$result.Status; RunState=$result.RunState; DisplayTimeZone=$displayZone.Id; StartedUtc=$result.StartedUtc; Schedule=@{StartTime=$dashboard.StartTime;EndTime=$dashboard.EndTime;IntervalMinutes=$dashboard.IntervalMinutes;TimeZone=$dashboard.TimeZone;MaxRunSeconds=$dashboard.MaxRunSeconds}; RefreshSeconds=$dashboard.RefreshSeconds; StatisticsEnabled=$dashboard.StatisticsEnabled; FinishedUtc=$result.FinishedUtc; LastSuccessfulUtc=$result.LastSuccessfulUtc; StaleAfterSeconds=$StaleAfterSeconds; DeliverySeconds=$result.DeliverySeconds; GraphVisibleSeconds=$result.GraphVisibleSeconds; ImapVisibleSeconds=$result.ImapVisibleSeconds; Checks=$rows; Groups=$result.Groups; Transport=(ConvertTo-PublicTraceSummary $result.Transport $checks.TraceQuery.Status); Quarantine=(ConvertTo-PublicTraceSummary $result.Quarantine); TraceEnabled=[bool]$result.TraceEnabled; Workers=@{} }
     $public.TenantQueue=ConvertTo-PublicTenantQueue $result.TenantQueue $checks.TenantQueueQuery.Status
+    $public.Dns=ConvertTo-PublicDnsSnapshot $result.Dns
     $public.EndToEnd = $result.EndToEnd
     $public.ExchangeServices = $result.ExchangeServices
     foreach ($role in @('SMTP','GraphMail','IMAP','Calendar','Contacts','Cleanup','Transport','TenantQueue','Quarantine')) {
         if ($result.Workers -and $result.Workers[$role]) { $w=$result.Workers[$role]; $public.Workers[$role]=@{State=$w.State;StartedUtc=(ConvertTo-UtcTimestamp $w.StartedUtc);FinishedUtc=(ConvertTo-UtcTimestamp $w.FinishedUtc);DurationSeconds=(ConvertTo-StatNumber $w.DurationSeconds)} }
     }
-    Write-Atomic (Join-Path $StatusDirectory 'status.json') ($public | ConvertTo-Json -Depth 10) -Public
+    Write-Atomic (Join-Path $StatusDirectory 'status.json') ($public | ConvertTo-Json -Depth 10 -EscapeHandling EscapeHtml) -Public
     $labels = @{ SMTP='SMTP submission'; GraphAuthentication='Graph authentication'; GraphMailAccess='Graph Inbox access'; GraphMail='Graph mail verification'; IMAPAuthentication='IMAP authentication / Inbox'; IMAPMail='IMAP mail visibility'; MailCleanup='Graph mail cleanup'; CalendarCreate='Calendar create'; Calendar='Calendar verify'; CalendarDelete='Calendar delete'; ContactCreate='Contact create'; Contacts='Contact verify'; ContactDelete='Contact delete'; TraceQuery='Message Trace API'; TenantQueueQuery='Pending queue query'; TransportPending='Pending recipient age'; TransportDelivery='Delivery failure rate'; TransportCoverage='Trace coverage'; TransportDetails='Connector / deferred details'; QuarantineQuery='Quarantine trace API'; QuarantineDisposition='Quarantine / spam-filtered recipient deliveries' }
     $groupsHtml = ($result.Groups | ForEach-Object { Get-GroupHtml $_ $labels }) -join "`n"
     $last = Format-MonitorTime $result.LastSuccessfulUtc $displayZone
@@ -273,6 +441,8 @@ function Publish-Status {
         SCRIPT=(Get-Content -LiteralPath (Join-Path $TemplateRoot 'status-script.js') -Raw)
         SETTINGS_JSON=($dashboard | ConvertTo-Json -Compress -EscapeHandling EscapeHtml)
         HISTORY_JSON=$historyJson; TRACE_LATEST_JSON=(@{Enabled=[bool]$result.TraceEnabled;Transport=$public.Transport;Quarantine=$public.Quarantine;TenantQueue=$public.TenantQueue} | ConvertTo-Json -Depth 5 -Compress)
+        DNS_CONTENT=(Get-DnsStatusHtml $public.Dns $displayZone)
+        DNS_LATEST_JSON=($public.Dns | ConvertTo-Json -Depth 8 -Compress -EscapeHandling EscapeHtml)
         STARTED_ISO=[Net.WebUtility]::HtmlEncode((ConvertTo-UtcTimestamp $result.StartedUtc))
         CALENDAR=(Get-LifecycleDisplay @('CalendarCreate','Calendar','CalendarDelete'))
         CONTACTS=(Get-LifecycleDisplay @('ContactCreate','Contacts','ContactDelete'))

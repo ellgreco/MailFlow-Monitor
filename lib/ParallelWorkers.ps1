@@ -11,6 +11,7 @@ function Get-WorkerChecks([string]$Role) {
         Transport { 'TraceQuery'; 'TransportDelivery'; 'TransportCoverage'; 'TransportDetails' }
         TenantQueue { 'TenantQueueQuery'; 'TransportPending' }
         Quarantine { 'QuarantineQuery'; 'QuarantineDisposition' }
+        DNS { } # DNS has its own snapshot and never owns a mail-delivery check.
         default { throw 'Unknown worker role.' }
     }
 }
@@ -23,6 +24,7 @@ function Invoke-ServiceWorker {
     if (-not [IO.Directory]::Exists($workerDir) -or ((Get-Item -LiteralPath $workerDir -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'Missing or unsafe private worker directory.' }
     $context=Get-Content -LiteralPath (Join-Path $workerDir "$WorkerRole.input.json") -Raw | ConvertFrom-Json -AsHashtable
     if ($context.TestId -ne $testId -or $context.WorkerRole -ne $WorkerRole -or $context.MailboxId -ne $MailboxId -or $context.ClientId -ne $ClientId.ToString('D') -or $context.TenantId -ne $TenantId.ToString('D') -or $context.ImapMailbox -ne $ImapMailbox -or $context.SmtpFromAddress -ne $FromAddress) { throw 'Worker configuration differs from the coordinator configuration.' }
+    if ($WorkerRole -eq 'DNS' -and $context.DnsFingerprint -cne (Get-DnsSettingsFingerprint $DnsSettings)) { throw 'DNS settings changed after the coordinator started.' }
     $script:WorkerDeadlineUtc=[datetimeoffset](ConvertTo-UtcTimestamp $context.WorkerDeadlineUtc)
     $logFile=Join-Path $workerDir "$WorkerRole.log"
     [IO.File]::WriteAllText($logFile,''); Set-UnixOutputMode $logFile '0600'
@@ -96,6 +98,13 @@ function Invoke-ServiceWorker {
             Transport { Invoke-TraceWorker Transport ([datetimeoffset](ConvertTo-UtcTimestamp $context.CoordinatorStartedUtc)) }
             TenantQueue { Invoke-TenantQueueWorker ([datetimeoffset](ConvertTo-UtcTimestamp $context.CoordinatorStartedUtc)) }
             Quarantine { Invoke-TraceWorker Quarantine ([datetimeoffset](ConvertTo-UtcTimestamp $context.CoordinatorStartedUtc)) }
+            DNS {
+                $result.DnsFingerprint = Get-DnsSettingsFingerprint $DnsSettings
+                $result.Dns = Invoke-DnsMonitoring -Settings $DnsSettings -DeadlineUtc $script:WorkerDeadlineUtc.AddSeconds(-5)
+                foreach ($domain in $result.Dns.Domains) {
+                    Write-Log ("DNS {0}: {1}; MX={2}, SPF={3}, DMARC={4}." -f $domain.Domain,$domain.Status,$domain.Checks.MX.Status,$domain.Checks.SPF.Status,$domain.Checks.DMARC.Status)
+                }
+            }
         }
     } catch {
         Write-FailureDiagnostic $WorkerRole Worker $_
@@ -193,6 +202,7 @@ function Start-ServiceWorker([string]$Role,[datetimeoffset]$CoordinatorDeadlineU
     if ($CoordinatorDeadlineUtc -lt $workerDeadline) { $workerDeadline=$CoordinatorDeadlineUtc }
     $context=[ordered]@{TestId=$testId;CoordinatorStartedUtc=$result.StartedUtc;WorkerRole=$Role;TenantId=$TenantId.ToString('D');ClientId=$ClientId.ToString('D');MailboxId=$MailboxId;ImapMailbox=$ImapMailbox;SmtpFromAddress=$FromAddress;Checks=$checks}
     $context.WorkerDeadlineUtc=$workerDeadline.ToString('o')
+    if ($Role -eq 'DNS') { $context.DnsFingerprint=Get-DnsSettingsFingerprint $DnsSettings }
     foreach ($key in @('SmtpStartedUtc','SmtpAcceptedUtc','ReceivedUtc','ReceivedInternetMessageId','GraphMessageId','GraphVerification','ImapVerification','DeliverySeconds','GraphVisibleSeconds','ImapVisibleSeconds')) { $context[$key]=$result[$key] }
     Write-Atomic (Join-Path $workerDir "$Role.input.json") ($context | ConvertTo-Json -Depth 12 -Compress)
     $psi=[Diagnostics.ProcessStartInfo]::new()
@@ -218,9 +228,22 @@ function Merge-ServiceWorker([string]$Role,$State,[string]$EndState,[string]$Tim
         }
     }
     # A worker killed after its last checkpoint is still not a clean execution.
-    if ($EndState -ne 'Completed' -and @($owned | Where-Object { $checks[$_].Status -in @('Failed','Timeout','Mismatch') }).Count -eq 0) {
+    if ($owned.Count -gt 0 -and $EndState -ne 'Completed' -and @($owned | Where-Object { $checks[$_].Status -in @('Failed','Timeout','Mismatch') }).Count -eq 0) {
         $detail=if ($TimeoutReason) { $TimeoutReason } else { 'Worker did not complete normally.' }
         Set-Check $owned[-1] $(if ($EndState -eq 'TimedOut') {'Timeout'} else {'Failed'}) $detail
+    }
+    if ($Role -eq 'DNS') {
+        $result.Dns=New-DnsUnavailableSnapshot -Settings $DnsSettings -TimedOut:($EndState -eq 'TimedOut')
+        if ($valid -and $EndState -eq 'Completed' -and
+            $report.DnsFingerprint -ceq (Get-DnsSettingsFingerprint $DnsSettings) -and
+            (Test-DnsSnapshotCoverage $report.Dns $DnsSettings.Domains)) {
+            try {
+                Set-DnsSnapshotExpiry -Snapshot $report.Dns -Settings $DnsSettings -SchedulerSettings $DashboardSettings
+                $result.Dns=$report.Dns
+            } catch { Write-Log 'DNS observation timestamps were invalid; no result was accepted.' 'WARN' }
+            try { Save-DnsCachedSnapshot -Settings $DnsSettings -Directory $LogDirectory -Snapshot $result.Dns }
+            catch { Write-Log 'DNS results could not be cached; checks will run again next time.' 'WARN' }
+        }
     }
     if ($Role -eq 'TenantQueue' -and ($EndState -ne 'Completed' -or $checks.TenantQueueQuery.Status -ne 'Passed')) {
         $result.TenantQueue = $null
@@ -253,6 +276,10 @@ function Merge-ServiceWorker([string]$Role,$State,[string]$EndState,[string]$Tim
     Write-Log "Finished $Role worker: $EndState."
 }
 function Set-UnstartedWorkerChecks([string]$Role,[string]$Status,[string]$Detail) {
+    if ($Role -eq 'DNS') {
+        $result.Dns=New-DnsUnavailableSnapshot -Settings $DnsSettings -TimedOut:($Status -eq 'Timeout')
+        return
+    }
     foreach ($key in @(Get-WorkerChecks $Role)) {
         if ($Role -eq 'TenantQueue' -and $key -eq 'TransportPending') {
             Set-Check $key Skipped 'The one-hour pending query did not start; pending age is unavailable.'
@@ -265,6 +292,14 @@ function Invoke-ParallelMonitoring {
     $null=New-Item -ItemType Directory -Path $workerDir; Set-UnixOutputMode $workerDir '0700'
     $todo=@('SMTP','Calendar','Contacts','GraphMail','IMAP','Cleanup')
     if ($TraceSettings.Enabled) { $todo=@('SMTP','Calendar','Contacts','Transport','TenantQueue','Quarantine','GraphMail','IMAP','Cleanup') }
+    if ($DnsSettings.Enabled) {
+        $cached=Get-DnsCachedSnapshot -Settings $DnsSettings -Directory $LogDirectory
+        if ($cached) {
+            Set-DnsSnapshotExpiry -Snapshot $cached -Settings $DnsSettings -SchedulerSettings $DashboardSettings
+            $result.Dns=$cached
+            Write-Log 'DNS scan is not due; retained its last completed observations.'
+        } else { $todo+=@('DNS') }
+    }
     $active=@{}; $done=@{}; $cycle=[Diagnostics.Stopwatch]::StartNew()
     # Reserve time for sanitization and publication before the outer watchdog.
     $deadline=[math]::Max(1,$DashboardSettings.MaxRunSeconds-30)

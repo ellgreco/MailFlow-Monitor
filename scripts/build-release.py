@@ -21,12 +21,17 @@ ROOT_FILES = (
     "scripts/Test-Release.ps1", "scripts/build-release.py",
 )
 DIRECTORIES = {
-    "lib": {".ps1", ".js", ".css", ".html"},
+    "lib": {".ps1", ".cs", ".js", ".css", ".html"},
     "deploy": {".conf", ".crontab"},
     "docs": {".md"},
     "tests": {".ps1", ".cjs"},
     "screenshots": {".png"},
 }
+REQUIRED_SOURCE_FILES = (
+    "docs/OPERATIONS.md",
+    "lib/DnsMonitoring.ps1", "lib/DnsResolver.cs",
+    "tests/Test-DnsMonitoring.ps1", "tests/Test-DnsStatus.ps1",
+)
 
 
 def read_version(root: Path) -> str:
@@ -60,6 +65,11 @@ def validate_source(root: Path, version: str) -> None:
         host = template[section][key].rsplit("@", 1)[-1].lower()
         if host != "example.com" and not host.endswith(".example.com"):
             raise ValueError(f"config.example.ini [{section}] {key} must use the example.com domain.")
+    for domain in template.get("DNS", "Domains", fallback="").split(","):
+        name = domain.strip().lower().removesuffix(".")
+        examples = ("example.com", "example.org", "example.net")
+        if name and not any(name == example or name.endswith("." + example) for example in examples):
+            raise ValueError("config.example.ini [DNS] Domains must use example.com, example.org or example.net domains.")
 
 
 def source_files(root: Path) -> dict[str, bytes]:
@@ -78,8 +88,9 @@ def source_files(root: Path) -> dict[str, bytes]:
         if not path.is_file() or path.is_symlink():
             raise ValueError(f"Missing or symlinked source file: {path.relative_to(root)}")
         files[path.relative_to(root).as_posix()] = path.read_bytes()
-    if "docs/OPERATIONS.md" not in files:
-        raise ValueError("docs/OPERATIONS.md is required in every release.")
+    for name in REQUIRED_SOURCE_FILES:
+        if name not in files:
+            raise ValueError(f"{name} is required in every release.")
     # Never read the operator's private config.ini, even when it exists locally.
     files["config.ini"] = files["config.example.ini"]
     return files

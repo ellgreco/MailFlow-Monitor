@@ -1,10 +1,12 @@
-# MailFlow Monitor 4.5.0 operations guide
+# MailFlow Monitor 4.6.0 operations guide
 
-MailFlow Monitor checks authenticated SMTP submission and Exchange Online mailbox services. Three optional PowerShell workers independently query tenant-wide pending messages, transport activity and quarantine activity using Microsoft Graph Message Trace. The status page is static HTML with embedded JavaScript. The page includes the sanitized run history. The browser calculates the historical statistics and renders the charts and paginates the failed-test history locally.
+MailFlow Monitor checks authenticated SMTP submission and Exchange Online mailbox services. Three optional PowerShell workers independently query tenant-wide pending messages, transport activity and quarantine activity using Microsoft Graph Message Trace. An optional DNS worker checks MX, SPF and DMARC records for the configured domains. The status page is static HTML with embedded JavaScript. The page includes the sanitized run history. The browser calculates the historical statistics and renders the charts and paginates the failed-test history locally.
 
-[Open the interactive sample dashboard](../example-status.html) · [Test guide](../example-status.html#test-help) · [Desktop preview](../screenshots/MailFlow-Monitor-v4.5.0-desktop.png) · [Mobile preview](../screenshots/MailFlow-Monitor-v4.5.0-mobile.png). All sample measurements are synthetic.
+[Open the interactive sample dashboard](../example-status.html) · [Test guide](../example-status.html#test-help) · [4.5.0 desktop preview](../screenshots/MailFlow-Monitor-v4.5.0-desktop.png) · [4.5.0 mobile preview](../screenshots/MailFlow-Monitor-v4.5.0-mobile.png). All sample measurements are synthetic; the screenshots illustrate the existing mail-flow views.
 
-## 1. Upgrade to 4.5.0
+## 1. Upgrade to 4.6.0
+
+**From 4.5.0.** Keep the private `config.ini`, credentials, retained reports and scheduler. Replace the application scripts and complete `lib/` directory, including `DnsMonitoring.ps1` and `DnsResolver.cs`. Existing INI files without `[DNS]` leave DNS monitoring disabled. To enable it, add the section documented in section 6.2 and list the domains to monitor. DNS checks need access to the host's configured resolvers and no additional mailbox or trace application permissions. They have independent results and do not change delivery health, mailbox health or the scheduled exit code. The existing dashboard views remain; the DNS view contains results and help only. All application settings stay in the INI. Update pinned inline script or style hashes after deployment if your web server uses them.
 
 **From 4.4.5.** Queue collection now covers messages received in the last 60 minutes, and transport collection covers the last 15 minutes. Existing configuration and credentials still apply. The 30-minute pending-age threshold is assessed by the queue worker. Prior transport cursor files are no longer read or updated. Retained reports remain readable; historical full-queue counts and current one-hour counts have different scopes and are not compared as a continuous trend. Install the complete `lib/` directory together.
 
@@ -28,7 +30,7 @@ MailFlow Monitor checks authenticated SMTP submission and Exchange Online mailbo
 
 **From 4.2.1.** Install the release scripts and the complete `lib/` directory. Keep your existing `config.ini`, cron entries and `log/` directory. The first coordinated run applies the retention rules in section 9 to existing files. The next daily rotation archives the existing continuous log intact.
 
-**From 4.2.0.** Keep your private `config.ini` and `log/`. Install the release scripts and the complete `lib/` directory together. The next scheduled run rebuilds the live HTML with embedded history from your existing reports. Verify the footer reads **4.5.0** after reloading the page. If your web server uses script hashes, update the allowed dashboard script hash (section 9).
+**From 4.2.0.** Keep your private `config.ini` and `log/`. Install the release scripts and the complete `lib/` directory together. The next scheduled run rebuilds the live HTML with embedded history from your existing reports. Verify the footer reads **4.6.0** after reloading the page. If your web server uses script hashes, update the allowed dashboard script hash (section 9).
 
 **From 4.1.1.** Install the new application files, including the new `lib/sekura.css` stylesheet and the rest of `lib/`. Keep your private `config.ini` and `log/` directory. Your existing monitoring history and branding settings carry over to the next published dashboard.
 
@@ -54,7 +56,7 @@ The included administrative helpers are the supplied `Set-MonitorMailbox.ps1` an
 
 **Overall service status** summarises 12 Exchange Online mailbox checks. These cover Graph authentication, Inbox access and probe verification, IMAP authentication and probe verification, mailbox cleanup, and create/verify/delete for calendar and contacts. Their individual outcomes determine the Exchange status. For example, if both protocols verify delivery but the contact deletion fails, end-to-end delivery is Operational and Exchange services are Degraded (11 of 12 passed).
 
-The six transport checks and two quarantine checks have their own group statuses and stay visible in history. Both headline calculations exclude these eight checks. The scheduled monitor exit code and last successful delivery timestamp follow the end-to-end result. For independent alerts, read `EndToEnd.Status` and `ExchangeServices.Status` in `status.json`. The top-level `Status` follows end-to-end delivery on completed runs and reports monitor failure if execution or publication fails. For trace alerts read the transport and quarantine entries under `Groups` or `Checks`. When a watchdog interrupts a run, the dashboard identifies the interruption and marks unassessed results as unknown.
+The six transport checks and two quarantine checks have their own group statuses and stay visible in history. Both headline calculations exclude these eight checks and the optional per-domain DNS results. DNS also stays outside the existing mail-flow performance and failure history. The scheduled monitor exit code and last successful delivery timestamp follow the end-to-end result. For independent alerts, read `EndToEnd.Status` and `ExchangeServices.Status` in `status.json`. The top-level `Status` follows end-to-end delivery on completed runs and reports monitor failure if execution or publication fails. For trace alerts read the transport and quarantine entries under `Groups` or `Checks`. When a watchdog interrupts a run, the dashboard identifies the interruption and marks unassessed results as unknown.
 
 ### Worker responsibilities
 
@@ -66,11 +68,12 @@ The six transport checks and two quarantine checks have their own group statuses
 | Transport (optional) | Immediately | 120 s | Count recipient deliveries received in the last 15 minutes, assess failure rate and sample connector/defer details |
 | TenantQueue (optional) | Immediately | 120 s | Count messages received in the last hour that are still reported pending; measure pending-recipient ages and assess the age threshold |
 | Quarantine (optional) | Immediately | 120 s | Independently count tenant recipient deliveries classified as quarantined or filtered as spam in the observation hour |
+| DNS (optional) | When enabled and due | 120 s | Check the configured domains' MX, SPF and DMARC records with bounded concurrency; reuse a valid private snapshot between due runs |
 | GraphMail | After SMTP worker completes | 350 s | App-only authentication, Inbox read and unique message verification |
 | IMAP | After SMTP worker completes | 350 s | App-only OAuth, read-only Inbox and independent message verification |
 | Cleanup | After both mail workers complete or time out | 60 s | Re-read and delete only the verified Graph probe, independently of IMAP success |
 
-SMTP, calendar, contacts and the three trace workers do not depend on each other. Graph and IMAP poll independently after submission; if submission fails, their authentication/access checks can still run, but message verification is skipped. Cleanup requires successful SMTP and Graph verification, **not** IMAP success. It waits for the IMAP worker to finish or time out so it does not delete the probe prematurely. It verifies the returned message ID, exact GUID, subject, body, sender and recipient before deleting. It uses ordinary Graph deletion, not a bulk purge. Calendar and contacts use only the created item's ID and a unique marker; the appointment has no attendees.
+SMTP, calendar, contacts, DNS and the three trace workers do not depend on each other. Graph and IMAP poll independently after submission; if submission fails, their authentication/access checks can still run, but message verification is skipped. Cleanup requires successful SMTP and Graph verification, **not** IMAP success. It waits for the IMAP worker to finish or time out so it does not delete the probe prematurely. It verifies the returned message ID, exact GUID, subject, body, sender and recipient before deleting. It uses ordinary Graph deletion, not a bulk purge. Calendar and contacts use only the created item's ID and a unique marker; the appointment has no attendees.
 
 The coordinator owns the run GUID, starts workers, reads their private checkpoints, combines results and appends their logs to the continuous log. Each worker writes its private checkpoint and log. Queue and transport snapshots use the same run-start cutoff with independent receipt windows. There is one public publication per coordinated execution, after completed or timed-out workers are collected. A worker timeout does not block unrelated checks. A separate outer watchdog imposes `MaxRunSeconds` (540 seconds by default); the coordinator reserves the final 30 seconds for collection/publication. A hung worker is killed independently; a hung coordinator is terminated with its process tree. If the entire coordinator is interrupted, the outer watchdog publishes an interrupted result rather than inferring success from incomplete checkpoints. The Linux recovery mechanism only targets identifiable monitor processes using the same script/configuration/account; do not use general `killall pwsh` commands. Forced termination can leave synthetic items or private checkpoints behind; inspect the run GUID before any manual cleanup.
 
@@ -78,6 +81,7 @@ The coordinator owns the run GUID, starts workers, reads their private checkpoin
 
 - Runtime: PowerShell 7.2 or newer (use a currently supported release), Linux or Windows, system certificate trust, DNS and `chmod` on Unix. Runtime needs no EXO or Graph PowerShell modules, administrator credentials or interactive EXO session.
 - Network: TCP 443 to `login.microsoftonline.com` and `graph.microsoft.com`, TCP 993 to `outlook.office365.com`, TCP 587 to your configured authenticated STARTTLS server.
+- Optional DNS checks: UDP and TCP 53 to the DNS resolvers configured on the monitoring host. The DNS worker uses the system resolver configuration and does not require a separate PowerShell DNS module or application credential.
 - Setup: Windows PowerShell 5.1 or later with a current ExchangeOnlineManagement module that supports REST-based connections and Application RBAC cmdlets. The trace first-party service provisioning procedure also uses Microsoft Graph PowerShell, on the **administrative** computer only.
 - Dedicated monitoring mailbox: your configured address (e.g. `monitor@example.com`), with a working Exchange Online Inbox, calendar, contacts and IMAP enabled. SMTP can use a different authorized sender. Use the same target SMTP address and directory object ID in the INI.
 
@@ -289,6 +293,11 @@ Use `config.example.ini` as the full commented schema. Every setting is case-ins
 | Monitoring.TimeZone | Europe/Stockholm by default. Set an IANA zone such as America/New_York or Asia/Kolkata, or UTC. This controls dashboard display, chart dates and schedule logic. Configure the scheduler’s own time zone separately. |
 | Workers.*MaxSeconds | Individual process limits, listed in section 2 and template |
 | Trace.* | Optional separate Graph app, observation-window grace, pending age, failure thresholds, page/detail caps and diagnostic lookback (section 5) |
+| DNS.Enabled, Domains | Disabled by default. Comma-separated domain names; required when enabled, normalized and deduplicated, maximum 250 unique domains |
+| DNS.IntervalMinutes | 15; minimum interval between due DNS observations, from 1 to 1440 minutes |
+| DNS.TimeoutSeconds | 5; DNS query timeout, from 1 to 30 seconds |
+| DNS.MaxConcurrency | 4; concurrent domains, from 1 to 16 |
+| DNS.MaxRunSeconds | 120; DNS worker limit, from 10 to 600 seconds. Subject to the overall monitor deadline; there is no corresponding `[Workers]` DNS setting |
 | Statistics.Enabled, RetentionDays | Enabled by default, with a 30-day public history window. Longer enabled windows also extend private run report retention (section 9) |
 | Output.LogDirectory | `log` by default. Private monitor logs and reports follow the retention rules in section 9 |
 | Output.StatusDirectory | status; used if HtmlOutputPath unset |
@@ -321,6 +330,40 @@ DarkHeaderTextColor=
 `Name` and `Description` appear in the header. `PageTitle` sets the main heading and browser title. `FooterText` adds a footer label. `LogoPath` can point to an image you serve on the same site, for example `/assets/mailflow.svg`. Leave name, description and logo blank to omit the header. With the entire section omitted, the header reads **MailFlow Monitor**.
 
 Color overrides accept six-digit hex values such as `#004791`. The three unprefixed keys set the light-theme accent, header/footer background and header/footer text colors. The `Dark` keys set their dark-theme equivalents. Blank values use the built-in palette. Set foreground and background together for readable contrast.
+
+### 6.2 Domain DNS monitoring
+
+DNS monitoring is optional. Omit `[DNS]` or leave `Enabled=false` to keep it disabled. Enable it by editing the private `config.ini`; the dashboard has no configuration panel, configuration example or editor.
+
+```ini
+[DNS]
+Enabled=true
+Domains=example.com,example.org,alerts.example.net
+IntervalMinutes=15
+TimeoutSeconds=5
+MaxConcurrency=4
+MaxRunSeconds=120
+```
+
+Use a comma-separated list of domain names, without URLs, mailbox addresses or ports. Internationalized domain names are normalized to their DNS form, and repeated names are deduplicated. Up to 250 unique domains are accepted. Run `-ValidateOnly` after editing the INI to check the settings without performing a DNS lookup.
+
+The worker uses the monitoring host's configured DNS resolvers. It bounds queries by `TimeoutSeconds`, domain concurrency by `MaxConcurrency`, and the entire DNS worker by its own `MaxRunSeconds`. The global monitor deadline still applies. `MaxRunSeconds` belongs under `[DNS]`; it is independent of the mailbox and trace worker settings.
+
+| Check | What the result covers |
+|---|---|
+| MX | Published MX records and the addresses of their targets, including recognition of a valid null MX. It does not submit a message or connect to a target SMTP service. |
+| SPF | Published SPF record presence, uniqueness and supported term syntax. It does not evaluate an actual sender or recursively certify dependencies and lookup budgets. |
+| DMARC | Applicable policy discovery and record validation. Explicit subdomain policies and inherited policies are evaluated by the resolver's bounded discovery process. A valid `p=none` is accepted. |
+
+An invalid or missing required record is different from an unavailable lookup. A resolver timeout, incomplete discovery or exhausted worker deadline must not be interpreted as a missing policy or a healthy domain. Review the per-check outcome and recorded observation time. These checks describe DNS records; they do not prove that a particular message passed SPF or DMARC, or that mail was delivered.
+
+**Scheduling and cached observations.** DNS runs inside the existing monitor schedule, with no separate daemon or cron entry. `IntervalMinutes` sets the minimum interval before another DNS observation is due. With a 15-minute DNS interval and a monitor that runs every 10 minutes, the next eligible run normally occurs about 20 minutes after the preceding observation. Runs between due checks reuse the private `dns-latest.json` cache in the log directory and retain the original DNS check time. Only complete assessments whose checks are Passed or Failed can be reused; unavailable or incomplete observations are retried on the next monitor run. Changing the domain list or DNS settings invalidates that cache. Cached timestamps are bounded, and the published expiry includes scheduler grace so a reused observation is not immediately stale. The displayed freshness must be read with the result; a failed refresh does not establish a healthy current observation.
+
+The DNS panel lists the monitored domain names and sanitized check outcomes. It uses the existing dashboard layout and independent expand/collapse controls. DNS results do not alter end-to-end delivery, the twelve Exchange mailbox checks, mail-flow history, or the scheduled monitor exit code. Existing reports without DNS data remain readable.
+
+**Public results and freshness.** `status.json` adds a `Dns` object containing `Enabled`, `Status`, `CheckedUtc`, `FinishedUtc`, `ExpiresUtc` and `Domains`. Each domain has its own status, observation time, `MX`, `SPF` and `DMARC` checks, and sanitized observed records. Checks expose an allowlisted code and explanation, duration and timestamp. Records expose type, name and value; the UI labels SPF and DMARC entries as TXT records. Application settings are not included. Alert integrations should check `Dns.ExpiresUtc` together with `Dns.Status`: the JSON is a saved snapshot, and an expired Operational observation is not current evidence of health. The browser marks an expired DNS panel **Unknown / stale** and preserves its last observed rows without changing the mailbox status. Disabled DNS displays **DNS monitoring is disabled.**
+
+**Troubleshooting.** Confirm the runtime host can reach its configured DNS resolvers and inspect the private run report and DNS worker log. A timeout is a collection problem; it does not prove a record is absent. If the domain list is large, inspect how much work completed within the DNS worker limit before changing concurrency or timeouts. A 250-domain configuration limit is not a guarantee that every set of domains can complete within a particular worker budget. No mailbox permissions need to be broadened for DNS checks.
 
 ## 7. Administrative helpers — supplied and updated
 
@@ -415,7 +458,7 @@ Create a dedicated account and paths for a **new installation**. Use the existin
 sudo useradd --system --user-group --create-home --home-dir /var/lib/mailflow-monitor --shell /usr/sbin/nologin mailflow
 sudo install -d -o root -g mailflow -m 0750 /opt/mailflow-monitor
 mkdir -p ./mailflow-release
-unzip MailFlow-Monitor-v4.5.0.zip -d ./mailflow-release
+unzip MailFlow-Monitor-v4.6.0.zip -d ./mailflow-release
 sudo cp -a ./mailflow-release/. /opt/mailflow-monitor/
 sudo chown -R root:mailflow /opt/mailflow-monitor
 sudo chmod -R u=rwX,g=rX,o= /opt/mailflow-monitor
@@ -467,7 +510,7 @@ Check the system/cron timezone (`timedatectl`) and use `Europe/Stockholm` if app
 
 The dashboard uses design tokens and component styles from Sekura Design MCP 3.2.2 and follows its dashboard layout guidance. The publisher embeds the styles in the generated HTML, so the browser can display the page without contacting the design service. The default header reads **MailFlow Monitor**. Set your own identity and color overrides under `[Branding]` in `config.ini`. [Sekura Design](https://apps.tsiortos.com/sekuradesign)
 
-The status panel beneath the site header shows end-to-end delivery and overall Exchange mailbox health side by side, followed by the last completed check, the last successful delivery run and the monitoring schedule. The five performance KPIs follow immediately below it. Open **Help** beside the tabs to see what each of the 21 service checks measures, which checks contribute to the two headline statuses, and how to interpret durations and skipped results. The guide is included in the generated HTML and the offline example. Help shows the effective settings used to publish the page. For example, with the starter configuration, the pending check fails at 30 minutes and the delivery failure check requires at least five failed recipient deliveries and a failure rate of at least 5% in the same interval. A positive quarantine count is a measurement. It does not fail the quarantine check by itself. Changing these settings applies to later runs. Four tabs follow the KPIs. **Monitoring history** opens by default. **Service checks** shows the latest run by group. **Tenant mail flow** shows tenant transport and quarantine measurements. **Failed tests** lists individual failed checks from retained runs.
+The status panel beneath the site header shows end-to-end delivery and overall Exchange mailbox health side by side, followed by the last completed check, the last successful delivery run and the monitoring schedule. The five performance KPIs follow immediately below it. Open **Help** beside the tabs to see what the mail-flow and optional DNS checks measure, which checks contribute to the two headline statuses, and how to interpret durations and skipped results. The guide is included in the generated HTML and the offline example. Mail-flow Help shows effective runtime limits, while the DNS view displays results without application settings. For example, with the starter configuration, the pending check fails at 30 minutes and the delivery failure check requires at least five failed recipient deliveries and a failure rate of at least 5% in the same interval. A positive quarantine count is a measurement. It does not fail the quarantine check by itself. Changing these settings applies to later runs. **Monitoring history** opens by default. **Service checks** shows the latest run by group. **Tenant mail flow** shows tenant transport and quarantine measurements. **Failed tests** lists individual failed mail-flow checks from retained runs. Optional **DNS checks** display independent domain results in the same dashboard.
 
 Select a tab with a click or tap. With keyboard focus on a tab, use Left or Right to change tabs and Home or End to jump to the first or last one. The chosen tab has a linkable URL and stays selected on refresh. The per-run transport and hourly quarantine/transport graphs are both visible in Monitoring history. Select 7, 14 or 30 days to change the chart period. Each period ends on the configured local date when the snapshot was published. Freshness and the monitoring schedule continue to use the browser’s current time.
 
@@ -610,19 +653,26 @@ Inspect individual worker states and check statuses rather than relying solely o
 
 ## 11. Validation and release checklist
 
-Run offline tests on a PowerShell 7.2+ machine before production scheduling:
+Run the offline release suite on a PowerShell 7.2+ machine with Node.js available:
 
 ```powershell
-$files = Get-ChildItem .\tests -Filter 'Test-*.ps1'
-foreach ($file in $files) {
-    pwsh -NoProfile -NonInteractive -File $file.FullName
-    if ($LASTEXITCODE -ne 0) { throw "Offline test failed: $($file.Name)" }
-}
+pwsh -NoProfile -NonInteractive -File ./scripts/Test-Release.ps1
 ```
 
 Run `node tests/test-dashboard.cjs` on a development machine to verify aggregation, schedule boundaries and the graph order in both the published template and the synthetic example. It also verifies that the Help guide covers every published check, preserves tab navigation and supplies the dashboard help bubbles. The static dashboard has no Node.js dependency.
 
-The suite includes offline regression tests for end-to-end delivery, Exchange mailbox status, public history, worker deadlines, log retention, tenant pagination, trend calculations and Message Trace diagnostics. `Test-GraphMailPolling.ps1` exercises candidate verification, HTTP cancellation, timeouts and throttling. `Test-ServiceStatus.ps1` covers the independent delivery and mailbox outcomes, including runs with trace failures.
+The runner discovers `tests/Test-*.ps1` and `tests/*.cjs` automatically and uses a separate PowerShell process for each PowerShell suite. This includes `Test-DnsMonitoring.ps1` and `Test-DnsStatus.ps1`, with offline resolver and public-status fixtures. The existing regressions cover end-to-end delivery, Exchange mailbox status, public history, worker deadlines, log retention, tenant pagination, trend calculations and Message Trace diagnostics. `Test-GraphMailPolling.ps1` exercises candidate verification, HTTP cancellation, timeouts and throttling. `Test-ServiceStatus.ps1` covers the independent delivery and mailbox outcomes, including runs with trace failures.
+
+Run the release-tooling tests and build a package with Python:
+
+```sh
+python -m unittest discover --start-directory tests --pattern test_release_tooling.py --verbose
+python scripts/build-release.py --output-dir dist
+```
+
+The builder includes the C# resolver source, DNS monitor and both DNS suites. It refuses to package a release missing those files and generates the starter INI from `config.example.ini`, without reading the deployed `config.ini`. Package tests verify the DNS files, template-only configuration and reproducible archive digest.
+
+GitHub Actions runs the offline suites and release-tooling tests on Ubuntu and Windows for pushes, pull requests and manual runs. Linux also validates the release package. After both platform jobs pass for a non-PR commit on `main`, the release job builds the archive and runs `python scripts/publish-release.py --artifact-dir dist`. The publisher reads `VERSION`, creates `vX.Y.Z` at the tested commit, verifies the ZIP and checksum assets, and publishes the release. A version already published is left unchanged. Updating a release therefore requires a new version and matching application version markers in the same commit.
 
 Build each release from the clean `config.example.ini` template. Generate the packaged starter `config.ini` from that template. Keep the operator’s private `config.ini` out of source control. Future releases must include the complete monitor/lib, current configuration templates, both supplied administrative helpers, diagnostics including `Test-MessageTraceApi.ps1`, deployment files, tests, current README, example HTML/JSON and desktop/mobile screenshots. Preserve config/logs on upgrade; no credentials in archives. Only the dedicated publication files belong in the web root.
 

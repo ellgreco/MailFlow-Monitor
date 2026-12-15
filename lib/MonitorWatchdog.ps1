@@ -1,6 +1,7 @@
 # Monitor supervisor. All network and mailbox operations run in a separate pwsh
 # process. This library never authenticates, sends mail or modifies permissions.
 . (Join-Path $PSScriptRoot 'LogRetention.ps1')
+. (Join-Path $PSScriptRoot 'DnsScheduling.ps1')
 function Get-MonitorProcessIdentity([int]$ProcessId) {
     try {
         $p = [Diagnostics.Process]::GetProcessById($ProcessId)
@@ -85,7 +86,7 @@ function Get-LinuxLegacyMonitors([string]$EntryScript,[string]$IniPath) {
             for ($i=$fileIndex+2; $i -lt $argv.Count; $i++) {
                 if ($argv[$i] -eq '-ConfigPath' -and ($i+1) -lt $argv.Count) { $i++; $config=[IO.Path]::GetFullPath($argv[$i],$cwd) }
                 elseif ($argv[$i] -eq '-WorkerRunId' -and ($i+1) -lt $argv.Count) { $i++; $runGuid=[guid]::Empty; if (-not [guid]::TryParse($argv[$i],[ref]$runGuid)) { $safe=$false; break } }
-                elseif ($argv[$i] -eq '-WorkerRole' -and ($i+1) -lt $argv.Count -and $argv[$i+1] -in @('Coordinator','SMTP','GraphMail','IMAP','Calendar','Contacts','Transport','TenantQueue','Quarantine','Cleanup')) { $i++ }
+                elseif ($argv[$i] -eq '-WorkerRole' -and ($i+1) -lt $argv.Count -and $argv[$i+1] -in @('Coordinator','SMTP','GraphMail','IMAP','Calendar','Contacts','Transport','TenantQueue','Quarantine','Cleanup','DNS')) { $i++ }
                 else { $safe=$false; break } # excludes ValidateOnly, ambiguous args
             }
             if ($safe -and $config -ceq $IniPath) { $identity }
@@ -107,7 +108,7 @@ function Publish-MonitorAbort([string]$RunState,[int]$ExitCode,[string]$StartedU
         $checks[$name]=[ordered]@{Status='Skipped';DurationSeconds=$null;Detail='No complete result from interrupted worker.';CheckedUtc=$finished}
     }
     $reason = if ($RunState -eq 'TimedOut') { 'Execution deadline exceeded; worker forcibly terminated.' } else { 'Worker exited without a complete result.' }
-    $result = [ordered]@{ Version='4.5.0'; RunState=$RunState; TestId=$testId; StartedUtc=$StartedUtc; FinishedUtc=$finished; Status='Failed'; ExitCode=$ExitCode; LastSuccessfulUtc=$LastSuccess; Checks=$checks; Groups=@(Get-ServiceGroups); TenantId=[string]$Settings.TenantId; ClientId=[string]$Settings.ClientId; MailboxId=$Settings.MailboxId; ImapMailbox=$Settings.ImapMailbox; DeliverySeconds=$null; GraphVisibleSeconds=$null; ImapVisibleSeconds=$null; TraceEnabled=[bool]$Settings.TraceSettings.Enabled; Transport=$null; Quarantine=$null; TenantQueue=$null; Workers=@{}; Error=$reason }
+    $result = [ordered]@{ Version='4.6.0'; RunState=$RunState; TestId=$testId; StartedUtc=$StartedUtc; FinishedUtc=$finished; Status='Failed'; ExitCode=$ExitCode; LastSuccessfulUtc=$LastSuccess; Checks=$checks; Groups=@(Get-ServiceGroups); TenantId=[string]$Settings.TenantId; ClientId=[string]$Settings.ClientId; MailboxId=$Settings.MailboxId; ImapMailbox=$Settings.ImapMailbox; DeliverySeconds=$null; GraphVisibleSeconds=$null; ImapVisibleSeconds=$null; TraceEnabled=[bool]$Settings.TraceSettings.Enabled; Transport=$null; Quarantine=$null; TenantQueue=$null; Dns=(New-DnsUnavailableSnapshot -Settings $Settings.DnsSettings -TimedOut:($RunState -eq 'TimedOut')); Workers=@{}; Error=$reason }
     Set-ReportServiceSummaries $result
     $json = $result | ConvertTo-Json -Depth 10
     Write-Atomic (Join-Path $LogDirectory "$testId.json") $json

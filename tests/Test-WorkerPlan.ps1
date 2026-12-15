@@ -9,6 +9,7 @@ $queueChecks=@(Get-WorkerChecks TenantQueue)
 if ('TransportPending' -in @(Get-WorkerChecks Transport) -or $queueChecks.Count -ne 2 -or
     'TransportPending' -notin $queueChecks -or 'TenantQueueQuery' -notin $queueChecks) { throw 'Pending age must belong only to the queue worker.' }
 foreach ($role in @('SMTP','Calendar','Contacts','Transport','TenantQueue','Quarantine')) { if (@(Get-WorkerDependencies $role).Count) { throw "Independent worker has a dependency: $role" } }
+if (@(Get-WorkerChecks DNS).Count -or @(Get-WorkerDependencies DNS).Count) { throw 'DNS must have no delivery check ownership or mailbox dependencies.' }
 foreach ($role in @('GraphMail','IMAP')) { if ((@(Get-WorkerDependencies $role) -join ',') -ne 'SMTP') { throw "Unexpected dependency for $role" } }
 if ((@(Get-WorkerDependencies Cleanup) -join ',') -ne 'SMTP,GraphMail,IMAP') { throw 'Cleanup must await both mail protocol workers.' }
 # Partial checkpoint from a killed Calendar worker must not corrupt other checks.

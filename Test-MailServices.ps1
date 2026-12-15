@@ -1,7 +1,7 @@
 #Requires -Version 7.2
 <#
 .SYNOPSIS
-  Run MailFlow Monitor 4.5.0 using a single INI configuration file.
+  Run MailFlow Monitor 4.6.0 using a single INI configuration file.
 .DESCRIPTION
   Config values and secrets are never echoed. ValidateOnly checks local configuration
   without authenticating, sending email or creating status files.
@@ -14,7 +14,7 @@ param(
     [switch]$ValidateOnly,
     # Internal worker parameter. The supervisor passes only IDs and paths, never secrets.
     [Parameter(DontShow)][guid]$WorkerRunId = [guid]::Empty,
-    [Parameter(DontShow)][ValidateSet('Coordinator','SMTP','GraphMail','IMAP','Calendar','Contacts','Transport','TenantQueue','Quarantine','Cleanup')][string]$WorkerRole = 'Coordinator'
+    [Parameter(DontShow)][ValidateSet('Coordinator','SMTP','GraphMail','IMAP','Calendar','Contacts','Transport','TenantQueue','Quarantine','Cleanup','DNS')][string]$WorkerRole = 'Coordinator'
 )
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'lib/MonitorConfig.ps1')
@@ -29,6 +29,7 @@ $schema = @{
     Monitoring = @('TimeoutSeconds','PollIntervalSeconds','RequestTimeoutSeconds','StaleAfterSeconds','MaxRunSeconds','StartTime','EndTime','IntervalMinutes','TimeZone')
     Statistics = @('Enabled','RetentionDays')
     Trace = @('Enabled','ClientId','Authentication','ClientSecret','CertificateThumbprint','LookbackHours','VisibilityGraceMinutes','StuckAfterMinutes','LateAfterMinutes','MaxPages','MaxDetails','FailureRateWarningPercent','FailureWarningMinCount')
+    DNS = @('Enabled','Domains','IntervalMinutes','TimeoutSeconds','MaxConcurrency','MaxRunSeconds')
     Workers = @('SmtpMaxSeconds','GraphMaxSeconds','ImapMaxSeconds','CalendarMaxSeconds','ContactsMaxSeconds','TransportMaxSeconds','TenantQueueMaxSeconds','QuarantineMaxSeconds','CleanupMaxSeconds')
     Output = @('LogDirectory','StatusDirectory','HtmlOutputPath','RefreshSeconds')
 }
@@ -39,6 +40,7 @@ try {
     Assert-NoReparsePoint $config
     . (Join-Path $PSScriptRoot 'lib/Branding.ps1')
     . (Join-Path $PSScriptRoot 'lib/TimeZones.ps1')
+    . (Join-Path $PSScriptRoot 'lib/DnsMonitoring.ps1')
     $schema.Branding = @((Get-MonitorBranding).Keys)
     $ini = Read-MonitorIni -Path $config -Schema $schema
     $configRoot = [IO.Path]::GetDirectoryName($config)
@@ -83,6 +85,26 @@ try {
         if ($params.TraceSettings.ClientId -eq $params.ClientId) { throw [MonitorConfigurationException]::new('Use a separate trace application; do not broaden the mailbox application.') }
         Add-AppAuthentication $params.TraceSettings Trace Secret Thumbprint
     }
+    $dnsDomains = [Collections.Generic.List[string]]::new()
+    $domainList = Get-Setting DNS Domains
+    if ($domainList) {
+        foreach ($domain in $domainList.Split(',')) {
+            try { $normalized = ConvertTo-DnsMonitoringDomain $domain.Trim() }
+            catch { throw [MonitorConfigurationException]::new('[DNS] Domains must contain comma-separated DNS domain names, without URLs, addresses, wildcards or empty entries.') }
+            if (-not $dnsDomains.Contains($normalized)) { $dnsDomains.Add($normalized) }
+        }
+    }
+    $params.DnsSettings = @{
+        Enabled = Get-Flag Enabled $false DNS
+        Domains = $dnsDomains.ToArray()
+        IntervalMinutes = Get-Number DNS IntervalMinutes 15 1 1440
+        TimeoutSeconds = Get-Number DNS TimeoutSeconds 5 1 30
+        MaxConcurrency = Get-Number DNS MaxConcurrency 4 1 16
+        MaxRunSeconds = Get-Number DNS MaxRunSeconds 120 10 600
+    }
+    if (($params.DnsSettings.Enabled -and $dnsDomains.Count -eq 0) -or $dnsDomains.Count -gt 250) {
+        throw [MonitorConfigurationException]::new('[DNS] Enable monitoring with between 1 and 250 unique domain names.')
+    }
     $params.WorkerLimits = @{
         SMTP=(Get-Number Workers SmtpMaxSeconds 45 10 600)
         GraphMail=(Get-Number Workers GraphMaxSeconds 350 10 7200)
@@ -93,6 +115,7 @@ try {
         TenantQueue=(Get-Number Workers TenantQueueMaxSeconds 120 10 600)
         Quarantine=(Get-Number Workers QuarantineMaxSeconds 120 10 600)
         Cleanup=(Get-Number Workers CleanupMaxSeconds 60 10 600)
+        DNS=$params.DnsSettings.MaxRunSeconds
     }
     if ($params.SmtpPort -eq 465) { throw [MonitorConfigurationException]::new('SMTP port 465 is not supported; configure a STARTTLS endpoint.') }
     if ([uri]::CheckHostName($params.SmtpServer) -eq [UriHostNameType]::Unknown) { throw [MonitorConfigurationException]::new('[SMTP] Server must be a hostname or IP address, not a URL.') }
@@ -138,7 +161,7 @@ try {
         if ([IO.Directory]::Exists($filePath)) { throw [MonitorConfigurationException]::new('An output file or lock is an existing directory.') }
     }
     if (-not [IO.File]::Exists($engine) -or -not [IO.File]::Exists((Join-Path $PSScriptRoot 'lib/sekura.css')) -or -not [IO.File]::Exists((Join-Path $PSScriptRoot 'lib/status-style.css')) -or -not [IO.File]::Exists((Join-Path $PSScriptRoot 'lib/status-template.html')) -or -not [IO.File]::Exists((Join-Path $PSScriptRoot 'lib/StatusPublication.ps1')) -or -not [IO.File]::Exists((Join-Path $PSScriptRoot 'lib/MonitorWatchdog.ps1')) -or -not [IO.File]::Exists((Join-Path $PSScriptRoot 'lib/Statistics.ps1')) -or -not [IO.File]::Exists((Join-Path $PSScriptRoot 'lib/status-script.js'))) { throw [MonitorConfigurationException]::new('Monitoring engine missing from lib directory.') }
-    foreach ($file in @('ParallelWorkers.ps1','MessageTrace.ps1','LogRetention.ps1','AppAuthentication.ps1')) { if (-not [IO.File]::Exists((Join-Path $PSScriptRoot ('lib/'+$file)))) { throw [MonitorConfigurationException]::new('v4 runtime library missing.') } }
+    foreach ($file in @('ParallelWorkers.ps1','MessageTrace.ps1','LogRetention.ps1','AppAuthentication.ps1','DnsMonitoring.ps1','DnsResolver.cs','DnsScheduling.ps1')) { if (-not [IO.File]::Exists((Join-Path $PSScriptRoot ('lib/'+$file)))) { throw [MonitorConfigurationException]::new('Runtime library missing.') } }
     $smtpPassword = $null; $smtpUser = $null; $ini.Clear()
 } catch {
     # Validation messages are deliberately constructed without values. Unexpected

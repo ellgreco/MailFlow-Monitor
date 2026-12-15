@@ -3,7 +3,7 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const {failureHistory,failurePage,enableDashboardTabs,rollingWindow,rollingTransport,rollingTransportHistory,rollingDailyPeaks,rollingMetric,rollingMetrics,tenantQueueReading,tenantQueueHistory,tenantQueueTrend,traceInterval,transportIntervals,intervalDailyPeaks,intervalMetric,intervalMetrics,tenantHour,tenantHours,tenantDailyPeaks,hourlyMetric,tenantMetrics,timestampMillis,localClock,formatTraceRange,shiftDay,scheduleState,historyFor,summarize,categories,keys,coreKeys,observationMax,traceSampleAverage}=require('../lib/status-script.js');
+const {dnsSnapshotState,enableDnsPanel,failureHistory,failurePage,enableDashboardTabs,rollingWindow,rollingTransport,rollingTransportHistory,rollingDailyPeaks,rollingMetric,rollingMetrics,tenantQueueReading,tenantQueueHistory,tenantQueueTrend,traceInterval,transportIntervals,intervalDailyPeaks,intervalMetric,intervalMetrics,tenantHour,tenantHours,tenantDailyPeaks,hourlyMetric,tenantMetrics,timestampMillis,localClock,formatTraceRange,shiftDay,scheduleState,historyFor,summarize,categories,keys,coreKeys,observationMax,traceSampleAverage}=require('../lib/status-script.js');
 const settings={StartTime:'07:00',EndTime:'20:00',IntervalMinutes:10,MaxRunSeconds:540};
 const at=s=>new Date(s);
 const state=(now,start,finish)=>scheduleState(at(now),start,finish,settings,900);
@@ -419,8 +419,76 @@ assert.deepEqual(failurePage(paged, 2), {page:2,pages:3,entries:paged.slice(25,5
 assert.deepEqual(failurePage(paged, 4), {page:3,pages:3,entries:[50]});
 assert.equal(failurePage(paged.slice(0,50), 3).page, 2);
 
-const tabNames = ['Monitoring history', 'Service checks', 'Tenant mail flow', 'Failed tests'];
-const panelIds = ['monitoring-history', 'service-checks', 'tenant-mail-flow', 'failed-tests'];
+// DNS health has its own freshness clock and never enters mail history or failures.
+const dnsSnapshot = {
+  Enabled:true, Status:'Operational', CheckedUtc:'2026-12-04T06:00:00Z', FinishedUtc:'2026-12-04T06:00:10Z', ExpiresUtc:'2026-12-04T06:15:00Z',
+  Domains:[{Domain:'example.org', Status:'Operational'}]
+};
+assert.equal(dnsSnapshotState({Enabled:false}, generated).status, 'Disabled');
+assert.equal(dnsSnapshotState({Enabled:true}, generated).status, 'Unknown');
+assert.equal(dnsSnapshotState(dnsSnapshot, at('2026-12-04T06:14:59.999Z')).state, 'current');
+assert.equal(dnsSnapshotState(dnsSnapshot, at('2026-12-04T06:15:00Z')).state, 'stale');
+assert.equal(dnsSnapshotState({...dnsSnapshot, ExpiresUtc:'2026-12-04T07:15:00+01:00'}, at('2026-12-04T06:15:00Z')).state, 'stale');
+for (const override of [
+  {ExpiresUtc:null}, {ExpiresUtc:'invalid'}, {ExpiresUtc:'2026-12-04T05:59:59Z'},
+  {FinishedUtc:'2026-12-04T05:59:59Z'}, {CheckedUtc:'2026-12-05T06:00:00Z'}, {Domains:[]}
+]) assert.equal(dnsSnapshotState({...dnsSnapshot, ...override}, at('2026-12-04T06:10:00Z')).status, 'Unknown');
+const eveningDns = {...dnsSnapshot, CheckedUtc:'2026-12-04T20:40:00Z', FinishedUtc:'2026-12-04T20:40:10Z', ExpiresUtc:'2026-12-04T20:55:00Z'};
+assert.equal(state('2026-12-04T20:43:00Z',yesterday,yesterdayFinish).state, 'paused');
+assert.equal(dnsSnapshotState(eveningDns, at('2026-12-04T20:43:00Z')).state, 'current');
+const dnsFailure = {...a, Dns:{...dnsSnapshot, Status:'Unknown', Domains:[{Domain:'example.org', Checks:{MX:{Status:'Timeout'}}}]}};
+assert.deepEqual(historyFor({Runs:[dnsFailure]}, 7, generated, settings), historyFor({Runs:[a]}, 7, generated, settings));
+assert.deepEqual(failureHistory([dnsFailure], generated), failureHistory([a], generated));
+assert.ok(keys.every(key => !/^Dns|^(?:MX|SPF|DMARC)$/.test(key)));
+
+function dnsPanelFixture(blockStorage = false, snapshot = dnsSnapshot) {
+  const storage = new Map([['mailflow-dns-group:/status.html:example.org','1'], ['mailflow-group:/status.html:LocalSMTP','0']]);
+  const button = () => Object.assign(new EventTarget(), {hidden:true});
+  const status = {}, freshness = {}, actions = button(), expand = button(), collapse = button();
+  const outside = {open:false, textContent:'Operational', className:'pill group-status operational'};
+  const groups = snapshot.Enabled ? ['example.org','example.net'].map((domain, index) => {
+    const badge = {};
+    return Object.assign(new EventTarget(), {
+      dataset:{dnsGroup:domain, dnsStatus:index ? 'Unknown' : 'Operational'}, open:false, badge,
+      querySelector: selector => { assert.equal(selector, ':scope > summary [data-dns-badge]'); return badge; }
+    });
+  }) : [];
+  const nodes = {'#dns-status':status, '#dns-freshness':freshness, '#dns-group-actions':actions, '#dns-expand-all':expand, '#dns-collapse-all':collapse};
+  const panel = {
+    querySelectorAll: selector => { assert.equal(selector, 'details[data-dns-group]'); return groups; },
+    querySelector: selector => nodes[selector]
+  };
+  const win = {location:{pathname:'/status.html'}, sessionStorage:{getItem:key=>storage.get(key) ?? null, setItem:(key,value)=>storage.set(key,value)}};
+  if (blockStorage) Object.defineProperty(win, 'sessionStorage', {get:()=>{throw new Error('Storage unavailable');}});
+  let now = at('2026-12-04T06:10:00Z');
+  const refresh = enableDnsPanel(panel, snapshot, win, () => now);
+  return {groups,status,freshness,actions,expand,collapse,outside,storage,refresh,expire:()=>{now=at('2026-12-04T06:15:00Z');refresh();}};
+}
+const dnsPanel = dnsPanelFixture();
+assert.equal(dnsPanel.groups[0].open, true);
+assert.equal(dnsPanel.groups[1].open, false);
+assert.equal(dnsPanel.actions.hidden, false);
+dnsPanel.expand.dispatchEvent(new Event('click'));
+assert.ok(dnsPanel.groups.every(group => group.open));
+dnsPanel.collapse.dispatchEvent(new Event('click'));
+assert.ok(dnsPanel.groups.every(group => !group.open));
+dnsPanel.groups[0].dispatchEvent(new Event('toggle'));
+assert.equal(dnsPanel.storage.get('mailflow-dns-group:/status.html:example.org'), '0');
+assert.equal(dnsPanel.storage.get('mailflow-group:/status.html:LocalSMTP'), '0');
+dnsPanel.expire();
+assert.equal(dnsPanel.status.textContent, 'Unknown / stale');
+assert.ok(dnsPanel.groups.every(group => group.badge.textContent === 'Unknown / stale'));
+assert.deepEqual(dnsPanel.outside, {open:false, textContent:'Operational', className:'pill group-status operational'});
+const noStorage = dnsPanelFixture(true);
+noStorage.expand.dispatchEvent(new Event('click'));
+assert.ok(noStorage.groups.every(group => group.open));
+const disabledDns = dnsPanelFixture(false, {Enabled:false});
+assert.equal(disabledDns.actions.hidden, true);
+assert.equal(disabledDns.status.textContent, 'Disabled');
+assert.equal(disabledDns.freshness.textContent, 'DNS monitoring is disabled.');
+
+const tabNames = ['Monitoring history', 'Service checks', 'Tenant mail flow', 'Failed tests', 'DNS checks'];
+const panelIds = ['monitoring-history', 'service-checks', 'tenant-mail-flow', 'failed-tests', 'dns-monitoring'];
 
 function tabFixture(hash = '') {
   // Use real EventTargets to exercise the production handlers without a browser dependency.
@@ -474,7 +542,7 @@ fixture.tabs[1].dispatchEvent(new Event('click'));
 fixture.check(1);
 assert.equal(fixture.win.location.hash, '#service-checks');
 tabFixture(fixture.win.location.hash).check(1); // Reload from the selected tab URL.
-for (const [index, key, expected] of [[1,'End',3],[3,'ArrowRight',0],[0,'ArrowLeft',3],[3,'Home',0]]) {
+for (const [index, key, expected] of [[1,'End',4],[4,'ArrowRight',0],[0,'ArrowLeft',4],[4,'Home',0]]) {
   assert.ok(fixture.key(index, key));
   fixture.check(expected);
   assert.equal(fixture.focused(), fixture.tabs[expected].id);
@@ -489,6 +557,12 @@ fixture.check(2);
 assert.equal(fixture.helpReturn.getAttribute('href'), '#tenant-mail-flow');
 assert.equal(tabFixture('#test-help').helpReturn.getAttribute('href'), '#monitoring-history');
 tabFixture('#failed-tests').check(3);
+tabFixture('#dns-monitoring').check(4);
+const dnsTab = tabFixture('#dns-monitoring');
+dnsTab.win.location.hash = '#test-help';
+dnsTab.win.dispatchEvent(new Event('hashchange'));
+dnsTab.check(4);
+assert.equal(dnsTab.helpReturn.getAttribute('href'), '#dns-monitoring');
 tabFixture('#unknown').check(0);
 
 const chartHeadings = ['Service group performance','Average response time','Failed tests','Rolling transport and queue','Pending queue age','Hourly quarantine and transport'];
@@ -496,6 +570,8 @@ for (const file of ['lib/status-template.html','example-status.html']) {
   const html = fs.readFileSync(path.join(__dirname, '..', file), 'utf8');
   const snapshot = html.match(/<script type="application\/json" id="dashboard-history">([\s\S]*?)<\/script>/);
   assert.ok(snapshot, `${file}: include a local history payload`);
+  const dns = html.match(/<script type="application\/json" id="dns-latest">([\s\S]*?)<\/script>/);
+  assert.ok(dns, `${file}: include an independent DNS snapshot`);
   if (file === 'example-status.html') {
     const data = JSON.parse(snapshot[1]);
     assert.equal(data.SchemaVersion, 1);
@@ -503,8 +579,10 @@ for (const file of ['lib/status-template.html','example-status.html']) {
     const date = new Date(timestampMillis(data.GeneratedUtc));
     assert.ok(Number.isFinite(+date));
     assert.ok(historyFor(data, 30, date, settings).runs > 0);
+    assert.equal(typeof JSON.parse(dns[1]).Enabled, 'boolean');
   } else {
     assert.equal(snapshot[1], '{{HISTORY_JSON}}');
+    assert.equal(dns[1], '{{DNS_LATEST_JSON}}');
   }
   const main = html.match(/<main\b[^>]*>([\s\S]*?)<\/main>/i)[1];
   assert.match(main, /<a\b[^>]*href="#test-help"[^>]*>Help<\/a>/);
@@ -515,7 +593,7 @@ for (const file of ['lib/status-template.html','example-status.html']) {
   for (const match of main.matchAll(/data-help="([^"]+)"/g)) {
     for (const key of match[1].split(/\s+/)) assert.ok(helpKeys.has(key), file + ': missing tooltip source ' + key);
   }
-  for (const key of ['end-to-end','services','last-completed','last-success','monitoring', ...categories.slice(1,6).map(item => item.help)]) {
+  for (const key of ['end-to-end','services','last-completed','last-success','monitoring','dns-mx','dns-spf','dns-dmarc','dns-freshness','dns-records', ...categories.slice(1,6).map(item => item.help)]) {
     assert.ok(helpKeys.has(key), file + ': missing dashboard explanation ' + key);
   }
 
@@ -555,5 +633,11 @@ for (const file of ['lib/status-template.html','example-status.html']) {
   assert.match(main, /<details[^>]+id="interval-history" hidden>\s*<summary>Historical intervals and full scans<\/summary>[\s\S]*?id="interval-chart"[\s\S]*?<\/details>/);
   assert.match(main, /id="queue-age-metrics" aria-label="Pending queue ages"/);
   assert.doesNotMatch(main, /Daily data table|id="daily-(?:details|header|rows)"/i);
+  const dnsSection = main.match(/<section\b[^>]*id="dns-monitoring"[^>]*>([\s\S]*?)<\/section>/)[1];
+  assert.doesNotMatch(dnsSection, /\bdata-(?:group|metric|check)=/);
+  assert.doesNotMatch(dnsSection, /<(?:form|input|select|textarea)\b|config\.ini|configuration example|DNS feature mockup|illustrative|proposed/i);
+  for (const match of dnsSection.matchAll(/data-help=['"]([^'"]+)['"]/g)) {
+    for (const key of match[1].split(/\s+/)) assert.ok(helpKeys.has(key), file + ': missing DNS tooltip source ' + key);
+  }
 }
-console.log('Dashboard arithmetic, dates, service groups, trace gaps, tab navigation, KPI order and graph layout checks passed.');
+console.log('Dashboard arithmetic, dates, service groups, trace gaps, five tabs, independent DNS controls/freshness, KPI order and graph layout passed.');

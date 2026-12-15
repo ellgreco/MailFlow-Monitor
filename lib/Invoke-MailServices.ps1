@@ -34,6 +34,7 @@ param(
     [string]$WorkerRole = 'Coordinator',
     [string]$EntryScript, [string]$IniPath,
     [hashtable]$TraceSettings = @{Enabled=$false},
+    [hashtable]$DnsSettings = @{Enabled=$false},
     [hashtable]$WorkerLimits = @{}
 )
 $ErrorActionPreference = 'Stop'
@@ -47,7 +48,7 @@ foreach ($name in (Get-ServiceStatusCheckNames)) {
     $checks[$name] = [ordered]@{ Status = 'Pending'; DurationSeconds = $null; Detail = ''; CheckedUtc = $null }
 }
 $result = [ordered]@{
-    Version = '4.5.0'; RunState = 'Completed'; TestId = $testId; StartedUtc = $started.ToString('o'); FinishedUtc = $null
+    Version = '4.6.0'; RunState = 'Completed'; TestId = $testId; StartedUtc = $started.ToString('o'); FinishedUtc = $null
     Status = 'Failed'; ExitCode = 5; LastSuccessfulUtc = $null; Checks = $checks; Groups = $null
     Subject = $subject; TenantId = $TenantId.ToString('D'); ClientId = $ClientId.ToString('D'); MailboxId = $MailboxId; ImapMailbox = $ImapMailbox
     ExpectedInternetMessageId = $null; ReceivedInternetMessageId = $null
@@ -687,6 +688,8 @@ function Send-Probe {
     } finally { $smtp.Dispose(); $message.Dispose() }
 }
 . (Join-Path $PSScriptRoot 'MessageTrace.ps1')
+. (Join-Path $PSScriptRoot 'DnsMonitoring.ps1')
+. (Join-Path $PSScriptRoot 'DnsScheduling.ps1')
 . (Join-Path $PSScriptRoot 'ParallelWorkers.ps1')
 $sender = [Net.Mail.MailAddress]::new($FromAddress)
 $recipient = [Net.Mail.MailAddress]::new($ToAddress)
@@ -697,6 +700,7 @@ if ($TraceSettings.Enabled) {
 $result.TraceEnabled=[bool]$TraceSettings.Enabled
 $result.Workers=[ordered]@{}
 $result.Transport=$null; $result.Quarantine=$null; $result.TenantQueue=$null
+$result.Dns=New-DnsUnavailableSnapshot -Settings $DnsSettings
 if ($WorkerRole -ne 'Coordinator') {
     Invoke-ServiceWorker
     exit 0
@@ -731,7 +735,7 @@ try {
     # Existing public files are replaced atomically; private log is never published.
     if (-not [IO.File]::Exists($logFile)) { [IO.File]::WriteAllText($logFile,'') }
     Set-UnixOutputMode -Path $logFile -Mode '0600'
-    Write-Log 'BEGIN monitoring run (v4.5.0).'
+    Write-Log 'BEGIN monitoring run (v4.6.0).'
     . (Join-Path $PSScriptRoot 'LogRetention.ps1')
     $historySettings=Get-DashboardSettings $DashboardSettings
     $reportDays=if ($historySettings.StatisticsEnabled) { $historySettings.RetentionDays } else { 30 }
@@ -746,7 +750,7 @@ try {
         try {
             $previous = Get-Content -LiteralPath $latestPath -Raw | ConvertFrom-Json
             # A previous success must refer to the current monitoring target.
-            if ($previous.Version -in @('3.8','3.9','3.9.1','3.9.2','3.9.3','3.9.4','3.10.0','4.0.0','4.1.0','4.1.1','4.2.0','4.2.1','4.2.2','4.2.3','4.2.4','4.3.0','4.4.0','4.4.1','4.4.2','4.4.3','4.4.4','4.4.5','4.5.0') -and $previous.MailboxId -eq $MailboxId -and $previous.ImapMailbox -eq $ImapMailbox) {
+            if ($previous.Version -in @('3.8','3.9','3.9.1','3.9.2','3.9.3','3.9.4','3.10.0','4.0.0','4.1.0','4.1.1','4.2.0','4.2.1','4.2.2','4.2.3','4.2.4','4.3.0','4.4.0','4.4.1','4.4.2','4.4.3','4.4.4','4.4.5','4.5.0','4.6.0') -and $previous.MailboxId -eq $MailboxId -and $previous.ImapMailbox -eq $ImapMailbox) {
                 $result.LastSuccessfulUtc = Get-PreviousServiceSuccess $previous
             } else {
                 Write-Log 'Monitoring version or target changed; previous success not carried forward.'

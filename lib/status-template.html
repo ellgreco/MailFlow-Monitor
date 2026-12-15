@@ -111,6 +111,16 @@
             <dt>Category statistics</dt><dd id="help-category-stats">Average duration and its measurement count, failure percentage, executed checks and skipped checks for the selected period. Each recorded check contributes once to the check totals.</dd>
           </dl>
         </div>
+        <div><h3>DNS checks</h3>
+          <p>Domain DNS results have their own status and observation time. They do not contribute to end-to-end status, Exchange Online mailbox service status, or mail-flow history.</p>
+          <dl>
+            <dt>MX records</dt><dd id="help-dns-mx">Checks published MX records and the addresses of their exchange targets. A valid Null MX record declares that a domain accepts no inbound mail. Missing explicit MX records do not by themselves establish that SMTP delivery is impossible.</dd>
+            <dt>SPF record validation</dt><dd id="help-dns-spf">Checks SPF record presence, uniqueness and published syntax. Multiple character strings in one TXT record are joined before validation. This check does not evaluate an actual message or establish the outcome of recursive SPF evaluation.</dd>
+            <dt>DMARC policy</dt><dd id="help-dns-dmarc">Checks the applicable DMARC policy, including policy discovery. A none policy is a valid monitoring policy. Incomplete DNS lookups leave assessment unavailable and do not establish that a policy is missing.</dd>
+            <dt>DNS freshness</dt><dd id="help-dns-freshness">DNS observations expire independently of mail checks. Unknown or stale DNS results retain their observation times and any last observed records. A resolver failure does not change delivery or mailbox service outcomes.</dd>
+            <dt>Observed records</dt><dd id="help-dns-records">Values returned by DNS for the assessed domain or applicable parent policy at the displayed observation time. Passing DNS checks does not establish authentication or delivery of an actual message.</dd>
+          </dl>
+        </div>
       </div>
     </article>
     {{PREVIEW_NOTICE}}
@@ -167,6 +177,7 @@
         <button type="button" role="tab" id="tab-checks" aria-controls="service-checks">Service checks</button>
         <button type="button" role="tab" id="tab-tenant" aria-controls="tenant-mail-flow">Tenant mail flow</button>
         <button type="button" role="tab" id="tab-failures" aria-controls="failed-tests">Failed tests</button>
+        <button type="button" role="tab" id="tab-dns" aria-controls="dns-monitoring">DNS checks</button>
       </div>
       <a class="guide-link" href="#test-help" aria-label="Help with service checks and measurements">Help</a>
     </div>
@@ -268,10 +279,15 @@
         <button type="button" class="sk-button sk-button--secondary" id="failure-log-next" aria-controls="failure-log-rows">Next</button>
       </nav>
     </section>
+    <section class="checks-panel" id="dns-monitoring" aria-labelledby="dns-title">
+      <div class="section-heading"><div><h2 id="dns-title">DNS checks</h2><p class="group-help">MX, SPF and DMARC observations by domain. DNS results are separate from mail delivery and Exchange Online service status.</p></div><div class="group-actions" id="dns-group-actions" hidden><button type="button" class="sk-button sk-button--secondary" id="dns-expand-all">Expand all</button><button type="button" class="sk-button sk-button--secondary" id="dns-collapse-all">Collapse all</button></div></div>
+{{DNS_CONTENT}}
+    </section>
   </main>
   <footer class="site-footer"><div class="shell footer-content"><span>Version {{VERSION}}</span>{{FOOTER_BRAND}}<span class="footer-links"><a href="{{STATUS_JSON_URL}}">status.json</a><a href="{{STATS_JSON_URL}}">stats.json</a></span><span>{{FOOTER_TEXT}}</span></div></footer>
   <script type="application/json" id="dashboard-settings">{{SETTINGS_JSON}}</script>
   <script type="application/json" id="trace-latest">{{TRACE_LATEST_JSON}}</script>
+  <script type="application/json" id="dns-latest">{{DNS_LATEST_JSON}}</script>
   <script type="application/json" id="dashboard-history">{{HISTORY_JSON}}</script>
   <script>
 {{SCRIPT}}

@@ -73,6 +73,9 @@ try {
     $history = Read-PublishedHistory
     if ($history.SchemaVersion -ne 1 -or $history.Runs -isnot [array]) { throw 'Incorrect history schema.' }
     $data = $public | ConvertFrom-Json
+    if ($data.Dns.Enabled -or $data.Dns.Status -ne 'Disabled' -or $data.Dns.Domains.Count -ne 0 -or
+        $html -notmatch 'id="tab-dns" aria-controls="dns-monitoring"' -or
+        $html -notmatch 'DNS monitoring is disabled\.' -or $html -notmatch 'id="dns-latest"') { throw 'Existing installations must render an independent disabled DNS panel.' }
     if ($data.Groups[1].Status -ne 'Degraded' -or $data.Groups[1].Children[0].Status -ne 'Operational' -or $data.Groups[1].Children[1].Status -ne 'Degraded' -or $data.Checks.MailCleanup.Status -ne 'Passed') { throw 'Unexpected public group rollup.' }
     if ($html -notmatch '2026-12-04 10:50:00 CET' -or $html -notmatch 'http-equiv="refresh" content="120"') { throw 'Incorrect last-success time or refresh interval.' }
     if ((Format-MonitorTime '2026-07-04T10:00:00+00:00' (Resolve-MonitorTimeZone 'Europe/Stockholm')) -ne '2026-07-04 12:00:00 CEST') { throw 'Daylight-saving time conversion failed.' }

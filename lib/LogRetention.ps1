@@ -44,7 +44,7 @@ function Invoke-LogRetention {
     $reportCutoff = $Now.UtcDateTime.AddDays(-[math]::Max(30,$ReportRetentionDays))
     $guid = '[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}'
     $archivePattern = "^MailFlow-Monitor\.\d{4}-\d{2}-\d{2}(?:\.$guid)?\.log$"
-    $workerFilePattern = '^(SMTP|GraphMail|IMAP|Calendar|Contacts|Transport|TenantQueue|Quarantine|Cleanup)\.(log|(?:input\.)?json(?:\.' + $guid + '\.tmp)?)$'
+    $workerFilePattern = '^(SMTP|GraphMail|IMAP|Calendar|Contacts|Transport|TenantQueue|Quarantine|Cleanup|DNS)\.(log|(?:input\.)?json(?:\.' + $guid + '\.tmp)?)$'
     try {
         $root = [IO.DirectoryInfo]::new($Directory)
         if (-not $root.Exists -or ($root.Attributes -band [IO.FileAttributes]::ReparsePoint)) { return $summary }
