@@ -336,7 +336,7 @@ class ReleasePackageTests(unittest.TestCase):
             for name in ("lib/DnsMonitoring.ps1", "lib/DnsResolver.cs",
                          "tests/Test-DnsMonitoring.ps1", "tests/Test-DnsStatus.ps1"):
                 self.assertEqual(bundle.read(name), (self.root / name).read_bytes())
-            self.assertEqual(bundle.read("config.ini"), self.template.encode())
+            self.assertEqual(bundle.read("config.ini"), (self.root / "config.example.ini").read_bytes())
             self.assertNotEqual(bundle.read("config.ini"), (self.root / "config.ini").read_bytes())
             self.assertEqual(bundle.getinfo("config.ini").external_attr >> 16 & 0o777, 0o600)
             self.assertEqual(bundle.getinfo("lib/DnsResolver.cs").external_attr >> 16 & 0o777, 0o644)
