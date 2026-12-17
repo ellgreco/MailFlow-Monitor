@@ -383,17 +383,7 @@ function Get-TestGuideFields([System.Collections.IDictionary]$RuntimeSettings,$R
         else { 'Tenant message tracing is disabled. Transport and quarantine measurements are unavailable for this run.' }
     return $fields
 }
-function Publish-Status {
-    param([string]$TemplateRoot = $PSScriptRoot,[System.Collections.IDictionary]$RuntimeSettings)
-    Set-ReportServiceSummaries $result
-    $dashboard=Get-DashboardSettings $DashboardSettings
-    $displayZone=Resolve-MonitorTimeZone $dashboard.TimeZone
-    $dashboard.TimeZone=$displayZone.Id
-    $history=Get-StatisticsHistory -Directory $LogDirectory -CurrentReport $result -Settings $dashboard
-    # Publish the same sanitized snapshot in both formats. Escape HTML delimiters
-    # because a script data block is parsed as raw text even for application/json.
-    $historyJson = $history | ConvertTo-Json -Depth 10 -Compress -EscapeHandling EscapeHtml
-    Write-Atomic (Join-Path $StatusDirectory 'stats.json') $historyJson -Public
+function New-PublicMonitorStatus($dashboard,$displayZone) {
     # Mail data and diagnostics stay private. DNS exports only validated outcomes and observed records.
     $rows = [ordered]@{}
     foreach ($key in $checks.Keys) { $rows[$key] = @{ Status=$checks[$key].Status; DurationSeconds=$checks[$key].DurationSeconds; CheckedUtc=(ConvertTo-UtcTimestamp $checks[$key].CheckedUtc) } }
@@ -409,7 +399,27 @@ function Publish-Status {
     foreach ($role in @('SMTP','GraphMail','IMAP','Calendar','Contacts','Cleanup','Transport','TenantQueue','Quarantine')) {
         if ($result.Workers -and $result.Workers[$role]) { $w=$result.Workers[$role]; $public.Workers[$role]=@{State=$w.State;StartedUtc=(ConvertTo-UtcTimestamp $w.StartedUtc);FinishedUtc=(ConvertTo-UtcTimestamp $w.FinishedUtc);DurationSeconds=(ConvertTo-StatNumber $w.DurationSeconds)} }
     }
+    return $public
+}
+function Write-PublicationFailure {
+    # The HTML renderer or history writer may be unavailable. Update the
+    # machine-readable status independently using the same public allowlist.
+    $dashboard = Get-DashboardSettings $DashboardSettings
+    $displayZone = Resolve-MonitorTimeZone $dashboard.TimeZone
+    $public = New-PublicMonitorStatus $dashboard $displayZone
     Write-Atomic (Join-Path $StatusDirectory 'status.json') ($public | ConvertTo-Json -Depth 10 -EscapeHandling EscapeHtml) -Public
+}
+function Publish-Status {
+    param([string]$TemplateRoot = $PSScriptRoot,[System.Collections.IDictionary]$RuntimeSettings)
+    Set-ReportServiceSummaries $result
+    $dashboard=Get-DashboardSettings $DashboardSettings
+    $displayZone=Resolve-MonitorTimeZone $dashboard.TimeZone
+    $dashboard.TimeZone=$displayZone.Id
+    $history=Get-StatisticsHistory -Directory $LogDirectory -CurrentReport $result -Settings $dashboard
+    # Publish the same sanitized snapshot in both formats. Escape HTML delimiters
+    # because a script data block is parsed as raw text even for application/json.
+    $historyJson = $history | ConvertTo-Json -Depth 10 -Compress -EscapeHandling EscapeHtml
+    $public = New-PublicMonitorStatus $dashboard $displayZone
     $labels = @{ SMTP='SMTP submission'; GraphAuthentication='Graph authentication'; GraphMailAccess='Graph Inbox access'; GraphMail='Graph mail verification'; IMAPAuthentication='IMAP authentication / Inbox'; IMAPMail='IMAP mail visibility'; MailCleanup='Graph mail cleanup'; CalendarCreate='Calendar create'; Calendar='Calendar verify'; CalendarDelete='Calendar delete'; ContactCreate='Contact create'; Contacts='Contact verify'; ContactDelete='Contact delete'; TraceQuery='Message Trace API'; TenantQueueQuery='Pending queue query'; TransportPending='Pending recipient age'; TransportDelivery='Delivery failure rate'; TransportCoverage='Trace coverage'; TransportDetails='Connector / deferred details'; QuarantineQuery='Quarantine trace API'; QuarantineDisposition='Quarantine / spam-filtered recipient deliveries' }
     $groupsHtml = ($result.Groups | ForEach-Object { Get-GroupHtml $_ $labels }) -join "`n"
     $last = Format-MonitorTime $result.LastSuccessfulUtc $displayZone
@@ -470,6 +480,10 @@ function Publish-Status {
         if (-not $fields.ContainsKey($key)) { throw "Unknown status template field: $key" }
         return [string]$fields[$key]
     })
+    # Render everything before touching public files. Publish status last.
+    $statusJson = $public | ConvertTo-Json -Depth 10 -EscapeHandling EscapeHtml
+    Write-Atomic (Join-Path $StatusDirectory 'stats.json') $historyJson -Public
     Write-Atomic $HtmlOutputPath $html -Public
+    Write-Atomic (Join-Path $StatusDirectory 'status.json') $statusJson -Public
 }
 

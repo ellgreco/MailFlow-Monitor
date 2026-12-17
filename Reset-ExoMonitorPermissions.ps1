@@ -26,7 +26,7 @@ param(
     [guid]$ExpectedMailboxId = [guid]::Empty,
     [ValidateNotNullOrEmpty()][string]$ScopeName,
     [ValidatePattern('^[A-Za-z0-9]*$')][AllowEmptyString()][string]$Prefix = 'Cloud',
-    [string]$LogDirectory = (Join-Path $PSScriptRoot 'log\permissions-rebuild'),
+    [ValidateNotNullOrEmpty()][string]$LogDirectory,
     [string]$ConfigPath,
     [switch]$Apply,
     [switch]$RecreateImap
@@ -48,8 +48,16 @@ if ($ConfigPath) {
 if (-not $Mailbox -or -not $ScopeName -or $TenantId -eq [guid]::Empty -or $AppId -eq [guid]::Empty -or $ExpectedMailboxId -eq [guid]::Empty) {
     throw 'Supply -ConfigPath with [Administration] ScopeName (or pass -ScopeName) or specify the mailbox, scope, tenant, application and expected mailbox object ID explicitly.'
 }
+$configRoot = if ($ConfigPath) { Split-Path -Parent (Convert-Path -LiteralPath $ConfigPath) } else { $PSScriptRoot }
+$defaultIni = Join-Path $PSScriptRoot 'config.ini'
+$outputSettings = if ($ConfigPath) { $metadata.Output }
+    elseif ([IO.File]::Exists($defaultIni)) {
+        # Explicit identities still need to respect the local publication directory.
+        Read-MonitorAdminConfig $defaultIni -OutputOnly
+    } else { @{} }
+$LogDirectory = Get-MonitorAdminLogDirectory $configRoot $outputSettings 'permissions-rebuild' $LogDirectory
 $RunId = [guid]::NewGuid().ToString()
-$null = New-Item -ItemType Directory -Path $LogDirectory -Force
+$null = [IO.Directory]::CreateDirectory($LogDirectory)
 $LogFile = Join-Path $LogDirectory "$RunId.log"
 $SnapshotFile = Join-Path $LogDirectory "$RunId.before.json"
 

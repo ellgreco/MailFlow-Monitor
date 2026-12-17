@@ -75,6 +75,8 @@ function Invoke-WebRequest {
     }
     if ($operation -eq 'List') {
         $query = [uri]::UnescapeDataString($Uri.Query)
+        $year=[datetimeoffset]::UtcNow.Year
+        if ($query -notmatch "receivedDateTime le ($year|$($year-1))-") { $traceTestIssues.Add('Trace diagnostic used the local calendar.') }
         foreach ($required in @($fixtureFrom,$fixtureTo,'SMTP-MAILFLOW-TEST')) {
             if (-not $query.Contains($required)) { $traceTestIssues.Add('Missing narrow trace filter.') }
         }
@@ -169,7 +171,11 @@ function Test-DiagnosticCase([string]$Case, [string]$Calls, [int]$ExpectedExit, 
     }
 }
 try {
-    Test-DiagnosticCase 'Success' 'Token,List,Details' 0
+    $originalCulture=[cultureinfo]::CurrentCulture
+    try {
+        [cultureinfo]::CurrentCulture=[cultureinfo]'th-TH'
+        Test-DiagnosticCase 'Success' 'Token,List,Details' 0
+    } finally { [cultureinfo]::CurrentCulture=$originalCulture }
     Test-DiagnosticCase 'ListDenied' 'Token,List' 2
     Test-DiagnosticCase 'DetailsDenied' 'Token,List,Details' 2 -ShowMessage
     Test-DiagnosticCase 'Intermittent' 'Token,List,List,Details' 2 2

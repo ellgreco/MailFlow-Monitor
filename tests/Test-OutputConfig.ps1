@@ -70,6 +70,8 @@ LogDirectory=private-log
     Assert-Validation "StatusDirectory=public`n[DNS]`nEnabled=true`nDomains=$manyDomains" 5 'DNS domain count bounded'
     Assert-Validation "StatusDirectory=public`n[Trace]`nEnabled=true`nClientId=33333333-3333-3333-3333-333333333333`nClientSecret=fixture-secret" 5 'Trace app cannot reuse mailbox app'
     Assert-Validation "StatusDirectory=public`n[Trace]`nEnabled=true`nClientId=44444444-4444-4444-4444-444444444444`nAuthentication=ClientSecret`nClientSecret=fixture-secret`n[Workers]`nImapMaxSeconds=350" 0 'Independent trace app and worker limit'
+    Assert-Validation "StatusDirectory=public`n[Trace]`nStuckAfterMinutes=60" 0 'Queue age can equal the scan window'
+    Assert-Validation "StatusDirectory=public`n[Trace]`nStuckAfterMinutes=61" 5 'Queue age cannot exceed the scan window'
     Assert-Validation "StatusDirectory=public`n[Branding]`nName=Example & Co`nPageTitle=Mail status`nLogoPath=/assets/mailflow.svg`nAccentColor=#3762ad`nDarkHeaderColor=#1A2B3C" 0 'Organization branding'
     Assert-Validation "StatusDirectory=public`n[Branding]`nAccentColor=#3762ad} body {display:none}" 5 'Invalid theme color rejected'
     Assert-Validation "StatusDirectory=public`n[Branding]`nLogoPath=//assets.example.com/logo.svg" 5 'External logo rejected'

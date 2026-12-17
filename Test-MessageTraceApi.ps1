@@ -204,7 +204,7 @@ if ($accessToken) {
     $start = $end.AddHours(-$settings.LookbackHours)
     $from = $settings.FromAddress.Replace("'","''")
     $to = $settings.ToAddress.Replace("'","''")
-    $filter = "receivedDateTime ge $($start.UtcDateTime.ToString('yyyy-MM-ddTHH:mm:ssZ')) and receivedDateTime le $($end.UtcDateTime.ToString('yyyy-MM-ddTHH:mm:ssZ')) and recipientAddress eq '$to' and senderAddress eq '$from' and startswith(subject,'SMTP-MAILFLOW-TEST ')"
+    $filter = "receivedDateTime ge $($start.UtcDateTime.ToString('yyyy-MM-ddTHH:mm:ssZ',[Globalization.CultureInfo]::InvariantCulture)) and receivedDateTime le $($end.UtcDateTime.ToString('yyyy-MM-ddTHH:mm:ssZ',[Globalization.CultureInfo]::InvariantCulture)) and recipientAddress eq '$to' and senderAddress eq '$from' and startswith(subject,'SMTP-MAILFLOW-TEST ')"
     $listUri = $base + '?$top=1000&$filter=' + [uri]::EscapeDataString($filter)
     $report.ExitCode = 0
     for ($attempt=1; $attempt -le $Attempts; $attempt++) {

@@ -129,6 +129,16 @@ function Find-Certificate([string]$Thumbprint) {
     }
     throw 'No valid certificate with private key found in CurrentUser or LocalMachine My store.'
 }
+function Test-GraphCollectionResponse([string]$Content) {
+    if ($Content -notmatch '^\s*\{') { return $false }
+    try { $data = $Content | ConvertFrom-Json -ErrorAction Stop }
+    catch { return $false }
+    if ($data.value -isnot [array]) { return $false }
+    foreach ($item in $data.value) {
+        if ($item.id -isnot [string] -or [string]::IsNullOrWhiteSpace($item.id)) { return $false }
+    }
+    return $true
+}
 # Return HTTP status, headers and body even for HTTP 4xx/5xx.
 # No redirects: secrets and bearer tokens must stay on the intended endpoint.
 function Invoke-DiagnosticHttp {
@@ -240,6 +250,8 @@ function Read-TokenClaims([string]$Token) {
 # Read configuration before contacting any service.
 $configFile = (Resolve-Path -LiteralPath $ConfigPath -ErrorAction Stop).ProviderPath
 $ini = Read-Config $configFile
+. (Join-Path $PSScriptRoot 'lib/AdminConfig.ps1')
+$logDir = Get-MonitorAdminLogDirectory (Split-Path -Parent $configFile) $ini.Output 'exo-permissions'
 $tenantId = Read-Id $ini.Entra.TenantId 'Entra TenantId'
 $clientId = Read-Id $ini.Entra.ClientId 'Entra ClientId'
 $mailboxId = Read-Id $ini.Mailbox.ObjectId 'Mailbox ObjectId'
@@ -390,7 +402,9 @@ if (-not $SkipGraph) {
                 $clientRequestId = [guid]::NewGuid().ToString()
                 $response = Invoke-DiagnosticHttp -Method GET -Uri $uri -Headers @{ Authorization="Bearer $script:GraphToken"; Prefer='outlook.body-content-type="text"'; 'client-request-id'=$clientRequestId; 'return-client-request-id'='true' }
                 $body = $null; $errorCode = $null; $errorMessage = $null
-                if ($response.StatusCode -ne 200) {
+                if ($response.StatusCode -eq 200) {
+                    if (-not (Test-GraphCollectionResponse $response.Content)) { $errorCode = 'InvalidCollectionResponse' }
+                } else {
                     $body = Protect-Text $response.Content
                     try {
                         $errorData = $response.Content | ConvertFrom-Json
@@ -398,7 +412,7 @@ if (-not $SkipGraph) {
                         $errorMessage = Protect-Text $errorData.error.message
                     } catch { }
                 }
-                Write-Check $endpoint.Name $(if ($response.StatusCode -eq 200) {'PASS'} else {'FAIL'}) @{ HttpStatus=[int]$response.StatusCode; ClientRequestId=$clientRequestId; RequestId=($response.Headers['request-id'] -join ','); Date=($response.Headers['Date'] -join ','); EwsPolicyReason=(Protect-Text ($response.Headers['X-EWS-Policy-Reason'] -join ',')); ErrorCode=$errorCode; ErrorMessage=$errorMessage; ErrorBody=$body; Note='Read-only request. Success body not stored; HTTP 200 does not prove write permissions.' }
+                Write-Check $endpoint.Name $(if ($response.StatusCode -eq 200 -and -not $errorCode) {'PASS'} else {'FAIL'}) @{ HttpStatus=[int]$response.StatusCode; ClientRequestId=$clientRequestId; RequestId=($response.Headers['request-id'] -join ','); Date=($response.Headers['Date'] -join ','); EwsPolicyReason=(Protect-Text ($response.Headers['X-EWS-Policy-Reason'] -join ',')); ErrorCode=$errorCode; ErrorMessage=$errorMessage; ErrorBody=$body; Note='Read-only request. Success body not stored; HTTP 200 does not prove write permissions.' }
             }
         }
     } else { Write-Check 'Graph live requests' 'UNKNOWN' 'No token available.' }
@@ -411,35 +425,6 @@ if (-not $SkipGraph) {
     }
 } else { Write-Check 'Live API checks' 'INFO' 'Administrative-only mode: live Graph and IMAP token checks were not requested.' }
 
-# Do not use the published status folder. Log private diagnostic metadata only.
-function Resolve-FullPath([string]$Path,[string]$BasePath) {
-    if ([IO.Path]::IsPathRooted($Path)) {
-        # Reject drive-relative paths such as C:log or root-relative paths such as \status.
-        if ($Path -notmatch '^(?:[A-Za-z]:[\\/]|[\\/]{2})') { throw 'Output path must be absolute or relative to the configuration directory.' }
-        return [IO.Path]::GetFullPath($Path)
-    }
-    return [IO.Path]::GetFullPath([IO.Path]::Combine($BasePath,$Path))
-}
-$configRoot = Split-Path -Parent $configFile
-$logDir = Resolve-FullPath 'log/exo-permissions' $configRoot
-$statusSetting = if ($ini.Output.StatusDirectory) { [string]$ini.Output.StatusDirectory } else { 'status' }
-$statusDir = Resolve-FullPath $statusSetting $configRoot
-$statusPrefix = $statusDir.TrimEnd([char[]]@('\','/')) + [IO.Path]::DirectorySeparatorChar
-$logPrefix = $logDir.TrimEnd([char[]]@('\','/')) + [IO.Path]::DirectorySeparatorChar
-if ($logPrefix.StartsWith($statusPrefix,[StringComparison]::OrdinalIgnoreCase) -or $statusPrefix.StartsWith($logPrefix,[StringComparison]::OrdinalIgnoreCase)) {
-    throw 'Refusing to overlap the private diagnostic directory and public status directory.'
-}
-foreach ($rootPath in @($logDir,$statusDir)) {
-    $current = $rootPath
-    while ($current) {
-        if (Test-Path -LiteralPath $current) {
-            if ((Get-Item -LiteralPath $current -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Refusing diagnostic output when the private or public directory uses a symlink or junction.' }
-        }
-        $parent = [IO.Path]::GetDirectoryName($current)
-        if (-not $parent -or $parent -eq $current) { break }
-        $current = $parent
-    }
-}
 [IO.Directory]::CreateDirectory($logDir) | Out-Null
 $reportPath = Join-Path $logDir ('permissions-' + [guid]::NewGuid().ToString() + '.json')
 $report = [ordered]@{ Version='1.2-PS51'; Mode=$(if (-not $AdminChecks) {'LiveApi'} elseif ($SkipGraph) {'AdministrativeOnly'} else {'Combined'}); PowerShellVersion=$PSVersionTable.PSVersion.ToString(); StartedUtc=$started.ToString('o'); FinishedUtc=[datetimeoffset]::UtcNow.ToString('o'); Checks=$checks.ToArray() }

@@ -48,7 +48,7 @@ foreach ($name in (Get-ServiceStatusCheckNames)) {
     $checks[$name] = [ordered]@{ Status = 'Pending'; DurationSeconds = $null; Detail = ''; CheckedUtc = $null }
 }
 $result = [ordered]@{
-    Version = '4.6.0'; RunState = 'Completed'; TestId = $testId; StartedUtc = $started.ToString('o'); FinishedUtc = $null
+    Version = '4.6.1'; RunState = 'Completed'; TestId = $testId; StartedUtc = $started.ToString('o'); FinishedUtc = $null
     Status = 'Failed'; ExitCode = 5; LastSuccessfulUtc = $null; Checks = $checks; Groups = $null
     Subject = $subject; TenantId = $TenantId.ToString('D'); ClientId = $ClientId.ToString('D'); MailboxId = $MailboxId; ImapMailbox = $ImapMailbox
     ExpectedInternetMessageId = $null; ReceivedInternetMessageId = $null
@@ -221,6 +221,7 @@ function Test-GraphInbox {
     try {
         $response = Get-Graph $MailboxId 'mailFolders/inbox/messages?$top=1&$select=id'
         Assert-GraphStatus $response 200 'Graph' 'InboxAccess'
+        if ($response.Data.value -isnot [array]) { throw 'Graph Inbox response lacks a message collection.' }
         Set-Check 'GraphMailAccess' 'Passed' 'Read succeeded (empty collection is valid).' (Get-Elapsed $sw)
     } catch {
         Write-FailureDiagnostic 'Graph' 'InboxAccess' $_
@@ -505,22 +506,27 @@ function Test-ImapHeaders($Frames,[string]$Method) {
     $mismatch = $false
     foreach ($frame in $Frames) {
         $headers = $frame.Header -replace '\r?\n[ \t]+',' '
-        $subjectMatch = [regex]::Match($headers,'(?im)^Subject:[ \t]*([^\r\n]+)')
-        if (-not $subjectMatch.Success) { continue }
-        $decoded = (Convert-ImapSubject $subjectMatch.Groups[1].Value).Trim()
+        $subjects = [regex]::Matches($headers,'(?im)^Subject:[ \t]*([^\r\n]*)')
+        if (-not $subjects.Count) { continue }
+        $decoded = (Convert-ImapSubject $subjects[0].Groups[1].Value).Trim()
         if (-not $decoded.Contains($testId)) { continue } # Ignore unrelated mail, including in the fallback scan.
-        $idMatch = [regex]::Match($headers,'(?im)^Message-ID:[ \t]*([^\r\n]+)')
-        $observedId = $idMatch.Groups[1].Value.Trim()
+        $ids = [regex]::Matches($headers,'(?im)^Message-ID:[ \t]*([^\r\n]*)')
+        if ($subjects.Count -ne 1 -or $ids.Count -gt 1) {
+            Write-Diagnostic IMAP MailSearch AmbiguousHeaders @{Method=$Method} WARN
+            $mismatch = $true
+            continue
+        }
+        $observedId = if ($ids.Count) { $ids[0].Groups[1].Value.Trim() } else { '' }
         $subjectOk = $decoded -ceq $subject
         $idOk = $observedId -ceq $result.ExpectedInternetMessageId
         $graphMatch = (-not $result.ReceivedInternetMessageId -or $observedId -ceq $result.ReceivedInternetMessageId)
         $verification = @{ GuidMatches=$decoded.Contains($testId); SubjectMatches=$subjectOk; InternetMessageIdMatches=$idOk; GraphInternetMessageIdMatches=$graphMatch; ObservedMessageId=$observedId; UID=$frame.UID; Method=$Method }
         $result.ImapVerification = $verification
-        if ($subjectOk -and $idMatch.Success -and $observedId -and $graphMatch -and (-not $RequireInternetMessageId -or $idOk)) {
+        if ($subjectOk -and $observedId -and $graphMatch -and (-not $RequireInternetMessageId -or $idOk)) {
             Write-Diagnostic 'IMAP' 'MailSearch' 'Verified' @{ Method=$Method } 'INFO'
             return 'Found'
         }
-        Write-Diagnostic 'IMAP' 'MailSearch' 'CandidateMismatch' @{ Method=$Method; SubjectMatches=$subjectOk; HasMessageId=($idMatch.Success -and [bool]$observedId); OriginalMessageIdMatches=$idOk; GraphInternetMessageIdMatches=$graphMatch } 'WARN'
+        Write-Diagnostic 'IMAP' 'MailSearch' 'CandidateMismatch' @{ Method=$Method; SubjectMatches=$subjectOk; HasMessageId=[bool]$observedId; OriginalMessageIdMatches=$idOk; GraphInternetMessageIdMatches=$graphMatch } 'WARN'
         $mismatch = $true
     }
     if ($mismatch) { return 'Mismatch' }; return 'NotFound'
@@ -534,6 +540,7 @@ function Find-ImapProbe($Connection) {
     if ($null -eq $count) { Write-Diagnostic 'IMAP' 'MailSearch' 'InboxCountUnavailable' $null 'WARN' }
     $mismatch = $false
     $searches = [Collections.Generic.List[object]]::new()
+    $rejected = $null
     # Use the actual delivered ID if Graph has already seen the mail. Never inject untrusted header text.
     $receivedId = [string]$result.ReceivedInternetMessageId
     if ($receivedId -match '^<[^<>"\\\x00-\x20\x7f]+>$' -and $receivedId.Length -le 998) {
@@ -544,10 +551,11 @@ function Find-ImapProbe($Connection) {
         $search = Invoke-Imap $Connection $query.Command
         $uids = @(Get-ImapSearchUids $search)
         Write-Diagnostic 'IMAP' 'MailSearch' 'SearchResult' @{ Method=$query.Name; Status=$search.Status; Candidates=$uids.Count; InboxCount=$count } 'INFO'
-        if ($search.Status -ne 'OK' -or -not $uids.Count) { continue }
+        if ($search.Status -ne 'OK') { $rejected=$search; continue }
+        if (-not $uids.Count) { continue }
         $fetch = Invoke-Imap $Connection ('UID FETCH ' + ($uids -join ',') + ' (UID BODY.PEEK[HEADER.FIELDS (SUBJECT MESSAGE-ID)])')
         Write-Diagnostic 'IMAP' 'MailSearch' 'FetchResult' @{ Method=$query.Name; Status=$fetch.Status; HeadersReturned=$fetch.FetchHeaders.Count } 'INFO'
-        if ($fetch.Status -ne 'OK') { continue }
+        if ($fetch.Status -ne 'OK') { $rejected=$fetch; continue }
         $state = Test-ImapHeaders @($fetch.FetchHeaders | Where-Object { $_.UID -in $uids }) $query.Name
         if ($state -eq 'Found') { return $state }
         if ($state -eq 'Mismatch') { $mismatch = $true }
@@ -563,7 +571,11 @@ function Find-ImapProbe($Connection) {
         if ($state -eq 'Found') { return $state }
         if ($state -eq 'Mismatch') { $mismatch = $true }
     }
-    if ($mismatch) { return 'Mismatch' }; return 'NotFound'
+    if ($mismatch) { return 'Mismatch' }
+    # A successful fallback can verify the probe despite a rejected command.
+    # Otherwise an incomplete search is a protocol failure, not a delivery timeout.
+    if ($rejected) { Assert-ImapStatus $rejected 'MailSearch' }
+    return 'NotFound'
 }
 function Test-GraphProbe($Mail) {
     $senderOk = $Mail.from.emailAddress.address -ieq $sender.Address
@@ -571,9 +583,10 @@ function Test-GraphProbe($Mail) {
     $subjectOk = $Mail.subject -ceq $subject
     $bodyOk = $Mail.body.contentType -ieq 'text' -and ([string]$Mail.body.content).Trim() -ceq $body
     $guidOk = ([string]$Mail.subject).Contains($testId) -and ([string]$Mail.body.content).Contains($testId)
-    $idOk = $Mail.internetMessageId -ceq $result.ExpectedInternetMessageId
-    $result.GraphVerification = @{ SenderMatches=$senderOk; RecipientMatches=$recipientOk; SubjectMatches=$subjectOk; BodyMatches=$bodyOk; GuidMatches=$guidOk; InternetMessageIdMatches=$idOk }
-    return ($senderOk -and $recipientOk -and $subjectOk -and $bodyOk -and $guidOk -and (-not $RequireInternetMessageId -or $idOk))
+    $hasId = $Mail.internetMessageId -is [string] -and -not [string]::IsNullOrWhiteSpace($Mail.internetMessageId)
+    $idOk = $hasId -and $Mail.internetMessageId -ceq $result.ExpectedInternetMessageId
+    $result.GraphVerification = @{ HasMessageId=$hasId; SenderMatches=$senderOk; RecipientMatches=$recipientOk; SubjectMatches=$subjectOk; BodyMatches=$bodyOk; GuidMatches=$guidOk; InternetMessageIdMatches=$idOk }
+    return ($senderOk -and $recipientOk -and $subjectOk -and $bodyOk -and $guidOk -and $hasId -and (-not $RequireInternetMessageId -or $idOk))
 }
 function Find-GraphProbe {
     # Look for the exact subject amongst recent headers without fetching unrelated bodies.
@@ -735,7 +748,7 @@ try {
     # Existing public files are replaced atomically; private log is never published.
     if (-not [IO.File]::Exists($logFile)) { [IO.File]::WriteAllText($logFile,'') }
     Set-UnixOutputMode -Path $logFile -Mode '0600'
-    Write-Log 'BEGIN monitoring run (v4.6.0).'
+    Write-Log 'BEGIN monitoring run (v4.6.1).'
     . (Join-Path $PSScriptRoot 'LogRetention.ps1')
     $historySettings=Get-DashboardSettings $DashboardSettings
     $reportDays=if ($historySettings.StatisticsEnabled) { $historySettings.RetentionDays } else { 30 }
@@ -750,7 +763,7 @@ try {
         try {
             $previous = Get-Content -LiteralPath $latestPath -Raw | ConvertFrom-Json
             # A previous success must refer to the current monitoring target.
-            if ($previous.Version -in @('3.8','3.9','3.9.1','3.9.2','3.9.3','3.9.4','3.10.0','4.0.0','4.1.0','4.1.1','4.2.0','4.2.1','4.2.2','4.2.3','4.2.4','4.3.0','4.4.0','4.4.1','4.4.2','4.4.3','4.4.4','4.4.5','4.5.0','4.6.0') -and $previous.MailboxId -eq $MailboxId -and $previous.ImapMailbox -eq $ImapMailbox) {
+            if ($previous.Version -in @('3.8','3.9','3.9.1','3.9.2','3.9.3','3.9.4','3.10.0','4.0.0','4.1.0','4.1.1','4.2.0','4.2.1','4.2.2','4.2.3','4.2.4','4.3.0','4.4.0','4.4.1','4.4.2','4.4.3','4.4.4','4.4.5','4.5.0','4.6.0','4.6.1') -and $previous.MailboxId -eq $MailboxId -and $previous.ImapMailbox -eq $ImapMailbox) {
                 $result.LastSuccessfulUtc = Get-PreviousServiceSuccess $previous
             } else {
                 Write-Log 'Monitoring version or target changed; previous success not carried forward.'
@@ -796,6 +809,7 @@ try {
         } catch {
             $exitCode=5; $result.ExitCode=5; $result.Status='Failed'; $result.LastSuccessfulUtc=$previousSuccess; $result.Error='Result publication failed.'; Write-Warning $result.Error
             Set-ReportServiceSummaries $result
+            try { Write-PublicationFailure } catch { Write-Warning 'Unable to publish failed status.' }
             try {
                 $failedJson = $result | ConvertTo-Json -Depth 10
                 Write-Atomic (Join-Path $LogDirectory "$testId.json") $failedJson

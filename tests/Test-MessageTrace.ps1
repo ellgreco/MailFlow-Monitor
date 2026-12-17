@@ -5,10 +5,14 @@ $ErrorActionPreference='Stop'
 . (Join-Path $PSScriptRoot '../lib/StatusPublication.ps1')
 
 function Assert($Condition,[string]$Message) { if (-not $Condition) { throw $Message } }
-function Assert-Throws([scriptblock]$Action,[string]$Message) {
-    $failed=$false
-    try { $null=& $Action } catch { $failed=$true }
-    Assert $failed $Message
+function Assert-Throws([scriptblock]$Action,[string]$Message,[string]$ExpectedError) {
+    $emitted=[Collections.Generic.List[object]]::new()
+    try { & $Action | ForEach-Object { $emitted.Add($_) } } catch {
+        if ($ExpectedError -and $_.Exception.Message -cne $ExpectedError) { throw }
+        Assert ($emitted.Count -eq 0) "Partial results escaped before failure. $Message"
+        return
+    }
+    throw $Message
 }
 function New-FixtureRow($Id,$Recipient,$Status,$Time) {
     @{id=$Id;recipientAddress=$Recipient;status=$Status;receivedDateTime=$Time;subject='synthetic tenant message'}
@@ -63,6 +67,10 @@ function Invoke-TraceGet($Uri,$Token,$Service) {
             if ($Service -eq 'Quarantine') { return @{value=$script:quarantineRows} }
             return @{value=$script:transportRows}
         }
+        'MalformedDetail' {
+            if ($Uri -match 'getDetailsByRecipient') { return @{value=@(@{description='Missing event type'})} }
+            return @{value=$script:transportRows}
+        }
         'LaterPageError' {
             if ($script:requests.Count -gt 1) { throw 'Fixture later page failed.' }
             return $script:pages[0]
@@ -109,6 +117,12 @@ foreach ($case in $boundaryCases) {
 
 $pollStart=[datetimeoffset]'2026-12-06T10:20:00.9871234Z'
 $window=Get-TransportTraceWindow $pollStart
+$originalCulture=[cultureinfo]::CurrentCulture
+try {
+    [cultureinfo]::CurrentCulture=[cultureinfo]'th-TH'
+    $filterText=[uri]::UnescapeDataString((Get-TraceWindowUri $window $false))
+    Assert ($filterText.Contains('receivedDateTime ge 2026-12-06T10:05:00Z and receivedDateTime le 2026-12-06T10:20:00Z')) 'Trace filter used the local calendar.'
+} finally { [cultureinfo]::CurrentCulture=$originalCulture }
 $multi='fanout-message'
 $pending=New-FixtureRow $multi 'one+box@example.org' pending '2026-12-06T10:12:00Z'
 $atStart=New-FixtureRow $multi 'second@example.org' pending '2026-12-06T10:05:00Z'
@@ -135,8 +149,10 @@ Assert-PrivateAggregate $summary
 $TraceSettings.MaxPages=1;$script:requests.Clear()
 Assert-Throws {Get-TenantTraceRows $window token Transport} 'A page cap returned partial transport counts.'
 Assert ($script:requests.Count -eq 1) 'Transport exceeded its page budget.'
-$TraceSettings.MaxPages=2;$second['@odata.nextLink']=$next;$script:requests.Clear()
-Assert-Throws {Get-TenantTraceRows $window token Transport} 'Repeated continuation was accepted.'
+$TraceSettings.MaxPages=3;$second['@odata.nextLink']=$next;$script:requests.Clear()
+Assert-Throws {Get-TenantTraceRows $window token Transport} 'Repeated continuation was accepted.' 'Repeated trace pagination URL.'
+Assert ($script:requests.Count -eq 2) 'Repeated URL was requested again.'
+$TraceSettings.MaxPages=2
 $second.Remove('@odata.nextLink')
 $script:responseMode='Invalid';$script:requests.Clear()
 Assert-Throws {Get-TenantTraceRows $window token Transport} 'A non-array response was accepted.'
@@ -154,9 +170,8 @@ $sample=Get-TenantDetailSample $rows token
 Assert ($sample.DetailsSampled -eq 2 -and $sample.ConnectorErrors -eq 2 -and $sample.Deferred -eq 2 -and $script:requests.Count -eq 2 -and
     ($script:requests -match "o(%27|'){2}brien%40example.org") -and ($script:requests -match 'one%2Bbox%40example.org')) 'Detail sampling or recipient escaping failed.'
 $script:responseMode='DetailError';$script:requests.Clear()
-$partial=$null
-Assert-Throws {$partial=Get-TenantDetailSample $rows token} 'A partial detail sample was accepted.'
-Assert ($null -eq $partial) 'Partial detail measurements escaped.'
+Assert-Throws {Get-TenantDetailSample $rows token} 'A partial detail sample was accepted.' 'Fixture detail request failed.'
+Assert ($script:requests.Count -eq 2) 'Expected a failure after one successful detail request.'
 
 # Deterministic ages include the threshold, fractional seconds and an empty queue.
 $collected=[datetimeoffset]'2026-12-06T10:20:30.250Z'
@@ -247,6 +262,11 @@ try {
         $actualChecks.TransportDetails -eq 'Failed' -and $null -eq $result.Transport.DetailsSampled -and
         $actualChecks.TransportDelivery -eq 'Passed' -and $actualChecks.QuarantineDisposition -eq 'Passed') 'Detail failure corrupted a complete aggregate or another worker.'
     Assert-TraceFilter $script:requests[0] $window.Start $window.End $false
+    $script:responseMode='MalformedDetail';$script:requests.Clear()
+    $actualChecks.TransportDetails='Pending'
+    Invoke-TraceWorker Transport $pollStart
+    Assert ($actualChecks.TransportDetails -eq 'Failed' -and $null -eq $result.Transport.DetailsSampled -and
+        $actualChecks.TraceQuery -eq 'Passed' -and $result.Transport.Total -eq 4) 'Malformed events passed detail sampling or erased valid totals.'
     $TraceSettings.MaxDetails=0
     $script:responseMode='Pages';$script:requests.Clear()
     $script:pages=@(@{value=@(1..10|ForEach-Object {New-FixtureRow ('failed-'+$_) 'tenant@example.org' failed '2026-12-06T10:13:00Z'})})

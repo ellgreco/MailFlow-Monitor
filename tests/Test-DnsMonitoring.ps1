@@ -225,7 +225,12 @@ foreach ($case in @(@{Mode='tcp';Delay=0},@{Mode='udp';Delay=40},@{Mode='silent'
         } else {
             $questions=[MailFlowMonitoring.DnsQuestion[]]@(1..6 | ForEach-Object {[MailFlowMonitoring.DnsQuestion]::new(('host'+$_+'.example'),'A')})
             $answers=$client.QueryMany($questions)
-            Assert (@($answers|Where-Object Status -ne NoError).Count -eq 0) 'Local transport test did not resolve all questions.'
+            Assert ($answers.Count -eq $questions.Count) 'DNS batch returned an incomplete result.'
+            foreach ($question in $questions) {
+                $matching=@($answers | Where-Object { $_.Name -eq $question.Name -and $_.QueryType -eq $question.Type })
+                Assert ($matching.Count -eq 1 -and $matching[0].Status -eq 'NoError' -and
+                    $matching[0].Records.Count -eq 1 -and $matching[0].Records[0].Value -eq '192.0.2.10') 'Missing, duplicate or incorrect DNS answer.'
+            }
             Assert ($server.MaxActive -le 2) 'DNS transport exceeded MaxConcurrency.'
             $count=$server.Requests;$null=$client.Query('host1.example','A')
             Assert ($server.Requests -eq $count) 'Cached DNS answer caused another network request.'

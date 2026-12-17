@@ -6,7 +6,7 @@ $lib=Join-Path $PSScriptRoot ../lib
 . (Join-Path $lib ParallelWorkers.ps1)
 $tokens=$errors=$null
 $ast=[Management.Automation.Language.Parser]::ParseFile((Join-Path $lib Invoke-MailServices.ps1),[ref]$tokens,[ref]$errors)
-$names=@('Invoke-GraphRequest','Get-Graph','Assert-GraphStatus','Find-GraphProbe','Test-GraphProbe','Get-Elapsed')
+$names=@('Invoke-GraphRequest','Get-Graph','Assert-GraphStatus','Test-GraphInbox','Find-GraphProbe','Test-GraphProbe','Get-Elapsed')
 foreach ($fn in $ast.FindAll({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst]},$false)) {
     if ($fn.Name -in $names) { Invoke-Expression $fn.Extent.Text }
 }
@@ -85,6 +85,18 @@ try {
     $token=Get-AppToken -ApplicationId ([guid]$MailboxId) -AuthorityTenantId ([guid]$MailboxId) -Resource https://graph.microsoft.com -Secret (ConvertTo-SecureString 'offline' -AsPlainText -Force) -GraphContext $GraphMailContext
     Assert ($token -eq 'fixture' -and $handler.Methods[0] -eq 'POST' -and -not $handler.Bearer[0]) 'Token exchange changed or sent a Graph bearer to Entra.'
 
+    foreach ($case in @(
+        @{Data=@{value=@()};Expected='Passed'}
+        @{Data=@{value=@(@{id='message'})};Expected='Passed'}
+        @{Data=@{};Expected='Failed'}
+        @{Data=@{value=@{id='message'}};Expected='Failed'}
+    )) {
+        Reset-Run
+        $null=Add-Reply 200 $case.Data
+        Test-GraphInbox
+        Assert ($checks.GraphMailAccess -eq $case.Expected) 'Inbox access must return a collection, including an empty one.'
+    }
+
     Reset-Run
     $null=Add-Reply 200 @{value=@(@{id='other';subject='unrelated'},@{id='verified';subject=$subject})}
     $sent=[datetimeoffset]::UtcNow.AddMilliseconds(-2310)
@@ -104,11 +116,11 @@ try {
     Reset-Run
     $GraphMailContext.DeadlineUtc=[datetimeoffset]::UtcNow.AddMilliseconds(300)
     $null=Add-Reply 200 @{value=@(@{id='verified';subject=$subject})}
-    $wrong=$mail.Clone();$wrong.body=@{contentType='text';content='wrong'}
+    $wrong=$mail.Clone();$wrong.body=@{contentType='text';content="Changed text $testId"}
     $null=Add-Reply 200 $wrong
     Invoke-ProbePolling Graph
     $diag=$events | Where-Object Code -eq VerificationMismatch
-    Assert ($checks.GraphMail -eq 'Mismatch' -and -not $result.GraphMessageId -and $diag -and -not $diag.Details.Fields.BodyMatches) 'Mismatch was lost or admitted for cleanup.'
+    Assert ($checks.GraphMail -eq 'Mismatch' -and -not $result.GraphMessageId -and $diag.Details.Fields.GuidMatches -eq $true -and $diag.Details.Fields.BodyMatches -eq $false) 'Mismatch was lost or admitted for cleanup.'
 
     Reset-Run
     $GraphMailContext.DeadlineUtc=[datetimeoffset]::UtcNow.AddMilliseconds(300)

@@ -72,6 +72,17 @@ function New-TestMail {
         internetMessageId=$result.ReceivedInternetMessageId
     }
 }
+Reset-Fixture
+$rewritten = New-TestMail
+$rewritten.internetMessageId = '<rewritten@example.com>'
+Assert-Equal (Test-GraphProbe $rewritten) $true 'Allow rewritten Message-ID'
+$RequireInternetMessageId = $true
+Assert-Equal (Test-GraphProbe $rewritten) $false 'Require original Message-ID'
+$RequireInternetMessageId = $false
+foreach ($missing in @($null,'','  ')) {
+    $rewritten.internetMessageId = $missing
+    Assert-Equal (Test-GraphProbe $rewritten) $false 'Missing received Message-ID'
+}
 # Positive cleanup: only re-verified message ID is deleted.
 Reset-Fixture
 Expect-Request GET $mailReadPath 200 (New-TestMail)
@@ -133,7 +144,7 @@ Remove-VerifiedProbe
 Assert-Equal $checks.MailCleanup.Status 'Mismatch' 'Changed Graph Message-ID'
 Assert-QueueEmpty 'Changed Graph Message-ID'
 Reset-Fixture
-$changed = New-TestMail; $changed.body.content='Different body'
+$changed = New-TestMail; $changed.body.content="Different body $testId"
 Expect-Request GET $mailReadPath 200 $changed
 Remove-VerifiedProbe
 Assert-Equal $checks.MailCleanup.Status 'Mismatch' 'Changed message'

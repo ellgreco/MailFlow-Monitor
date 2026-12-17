@@ -1,7 +1,7 @@
 #Requires -Version 7.2
 <#
 .SYNOPSIS
-  Run MailFlow Monitor 4.6.0 using a single INI configuration file.
+  Run MailFlow Monitor 4.6.1 using a single INI configuration file.
 .DESCRIPTION
   Config values and secrets are never echoed. ValidateOnly checks local configuration
   without authenticating, sending email or creating status files.
@@ -73,7 +73,7 @@ try {
         Enabled=$traceEnabled
         LookbackHours=(Get-Number Trace LookbackHours 48 1 168)
         VisibilityGraceMinutes=(Get-Number Trace VisibilityGraceMinutes 30 5 180)
-        StuckAfterMinutes=(Get-Number Trace StuckAfterMinutes 30 5 1440)
+        StuckAfterMinutes=(Get-Number Trace StuckAfterMinutes 30 5 60)
         LateAfterMinutes=(Get-Number Trace LateAfterMinutes 5 1 180)
         FailureRateWarningPercent=(Get-Number Trace FailureRateWarningPercent 5 1 100)
         FailureWarningMinCount=(Get-Number Trace FailureWarningMinCount 5 1 1000000)

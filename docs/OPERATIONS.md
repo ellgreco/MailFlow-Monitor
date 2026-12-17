@@ -1,10 +1,12 @@
-# MailFlow Monitor 4.6.0 operations guide
+# MailFlow Monitor 4.6.1 operations guide
 
 MailFlow Monitor checks authenticated SMTP submission and Exchange Online mailbox services. Three optional PowerShell workers independently query tenant-wide pending messages, transport activity and quarantine activity using Microsoft Graph Message Trace. An optional DNS worker checks MX, SPF and DMARC records for the configured domains. The status page is static HTML with embedded JavaScript. The page includes the sanitized run history. The browser calculates the historical statistics and renders the charts and paginates the failed-test history locally.
 
 [Open the interactive sample dashboard](../example-status.html) · [Test guide](../example-status.html#test-help) · [4.5.0 desktop preview](../screenshots/MailFlow-Monitor-v4.5.0-desktop.png) · [4.5.0 mobile preview](../screenshots/MailFlow-Monitor-v4.5.0-mobile.png). All sample measurements are synthetic; the screenshots illustrate the existing mail-flow views.
 
-## 1. Upgrade to 4.6.0
+## 1. Upgrade to 4.6.1
+
+**From 4.6.0.** Install all scripts and the complete `lib/` directory together. Check that `[Trace] StuckAfterMinutes` is between 5 and 60, then run `Test-MailServices.ps1 -ValidateOnly`. Review the published directory for any older permission reports or backups and move them to private storage. See the [4.6.1 release notes](RELEASE-4.6.1.md).
 
 **From 4.5.0.** Keep the private `config.ini`, credentials, retained reports and scheduler. Replace the application scripts and complete `lib/` directory, including `DnsMonitoring.ps1` and `DnsResolver.cs`. Existing INI files without `[DNS]` leave DNS monitoring disabled. To enable it, add the section documented in section 6.2 and list the domains to monitor. DNS checks need access to the host's configured resolvers and no additional mailbox or trace application permissions. They have independent results and do not change delivery health, mailbox health or the scheduled exit code. The existing dashboard views remain; the DNS view contains results and help only. All application settings stay in the INI. Update pinned inline script or style hashes after deployment if your web server uses them.
 
@@ -30,7 +32,7 @@ MailFlow Monitor checks authenticated SMTP submission and Exchange Online mailbo
 
 **From 4.2.1.** Install the release scripts and the complete `lib/` directory. Keep your existing `config.ini`, cron entries and `log/` directory. The first coordinated run applies the retention rules in section 9 to existing files. The next daily rotation archives the existing continuous log intact.
 
-**From 4.2.0.** Keep your private `config.ini` and `log/`. Install the release scripts and the complete `lib/` directory together. The next scheduled run rebuilds the live HTML with embedded history from your existing reports. Verify the footer reads **4.6.0** after reloading the page. If your web server uses script hashes, update the allowed dashboard script hash (section 9).
+**From 4.2.0.** Keep your private `config.ini` and `log/`. Install the release scripts and the complete `lib/` directory together. The next scheduled run rebuilds the live HTML with embedded history from your existing reports. Verify the footer reads **4.6.1** after reloading the page. If your web server uses script hashes, update the allowed dashboard script hash (section 9).
 
 **From 4.1.1.** Install the new application files, including the new `lib/sekura.css` stylesheet and the rest of `lib/`. Keep your private `config.ini` and `log/` directory. Your existing monitoring history and branding settings carry over to the next published dashboard.
 
@@ -223,7 +225,7 @@ Run `-ValidateOnly`, then a monitored execution. In `log/latest.json` inspect `T
 |---|---|
 | Pending messages, last hour | Distinct message trace IDs received in the last hour with at least one recipient still reported pending. The worker requests only pending rows, reads every page and deduplicates messages and recipients. A message pending for three recipients counts as one message and three pending recipient deliveries. An incomplete scan leaves all queue measurements unavailable. |
 | Oldest and average pending age | Age from receipt to collection for the pending recipients in the one-hour queue. Average age is weighted by recipient deliveries. Both ages are unavailable when the complete queue is empty; counts are zero. These are pending ages, not completed-delivery latency. |
-| Pending-age check | The queue worker owns `TransportPending`. It fails when at least one recipient in the one-hour queue reaches `StuckAfterMinutes` (default 30). Queue failure makes this check skipped because age is unassessed. The threshold is independent of the 15-minute transport window. |
+| Pending-age check | The queue worker owns `TransportPending`. It fails when at least one recipient in the one-hour queue reaches `StuckAfterMinutes` (default 30). Queue failure makes this check skipped because age is unassessed. The allowed range is 5 to 60 minutes. Choose a threshold below 60 minutes to give scheduled scans time to observe the problem before a message leaves the window. |
 | Pending messages, last 15 minutes | Distinct message trace IDs received in the transport window with at least one recipient still pending. Repeated snapshots can observe the same message. These are not new messages since the previous run. |
 | Delivery failure rate | Failed recipient deliveries divided by all visible recipient deliveries in the 15-minute transport window. The check flags an issue when both `FailureWarningMinCount` and `FailureRateWarningPercent` are reached (defaults 5 recipients and 5%). |
 | Connector/deferred details | Up to `MaxDetails` eligible recipient deliveries from the 15-minute transport window, prioritizing pending and failed deliveries. The sample counts deferrals and connector, TLS, certificate, routing or smart-host indications in sampled failures or deferrals. Where trace events provide a delivery time, `LateAfterMinutes` sets the sampled latency threshold. |
@@ -284,7 +286,7 @@ Use `config.example.ini` as the full commented schema. Every setting is case-ins
 | Mailbox.Address, ObjectId | Your monitoring mailbox address and its actual Entra object GUID. SMTP and IMAP use the address. Graph uses the GUID |
 | Entra.TenantId, ClientId | Mailbox application and tenant IDs |
 | Entra.Authentication | ClientSecret or Certificate; configure corresponding value |
-| Verification.RequireInternetMessageId | false; exact GUID, sender, recipient, subject and body remain required. Setting true rejects original Message-ID rewrites |
+| Verification.RequireInternetMessageId | Defaults to false. Both readers must see the same nonempty Message-ID. Set true to require the original SMTP Message-ID as well. Graph always verifies the GUID, sender, recipient, subject and body. |
 | Monitoring.TimeoutSeconds, PollIntervalSeconds | 300 s, 10 s; per-mail-protocol polling window |
 | Monitoring.RequestTimeoutSeconds | 20 s; individual request timeout |
 | Monitoring.MaxRunSeconds | 540 s; entire watchdog deadline |
@@ -367,7 +369,7 @@ The DNS panel lists the monitored domain names and sanitized check outcomes. It 
 
 ## 7. Administrative helpers — supplied and updated
 
-**These are not runtime scripts and are not part of cron.** Run in an existing Windows PowerShell 5.1+ EXO admin session. Both use `lib/AdminConfig.ps1`; keep the complete library beside them. `-Prefix Cloud` is the default; use `-Prefix ''` for ordinary unprefixed EXO commands. `-ConfigPath` reads mailbox app metadata only and resolves its registered EXO service principal from the application ID. Supply your deployment’s scope name via the INI or the scope parameter. When running without an INI, supply the identities explicitly. The helpers refuse shared scopes/unexpected assignments and do not modify `[Trace]`, grant tenant-wide Graph roles, or perform a second-mailbox access test.
+**These are not runtime scripts and are not part of cron.** Run in an existing Windows PowerShell 5.1+ EXO admin session. Both use `lib/AdminConfig.ps1`; keep the complete library beside them. `-Prefix Cloud` is the default; use `-Prefix ''` for ordinary unprefixed EXO commands. `-ConfigPath` reads mailbox app metadata only and resolves its registered EXO service principal from the application ID. Supply your deployment’s scope name via the INI or the scope parameter. When running without an INI, supply the identities explicitly. If you omit `-ConfigPath`, the reset helper checks the local `config.ini` for output paths when present. For a configuration stored elsewhere, pass its path so the helper can check the public directory. The helpers refuse shared scopes/unexpected assignments and do not modify `[Trace]`, grant tenant-wide Graph roles, or perform a second-mailbox access test.
 
 ### 7.1 Rebuild existing mailbox permissions
 
@@ -386,7 +388,7 @@ Review the proposed changes, then explicitly apply:
 .\Reset-ExoMonitorPermissions.ps1 -ConfigPath .\config.ini -Apply -RecreateImap
 ```
 
-Use one Apply invocation, not both. The script saves a private before-snapshot/log, removes existing monitor-owned read/read-write assignments and its dedicated scope, recreates the single-mailbox scope and three ReadWrite assignments, verifies/enables target IMAP and checks direct FullAccess. It retains the SP registration and Entra permissions. Existing mailbox-app permissions may be temporarily unavailable while rebuilding or propagating. Unexpected/partial failures require inspection of the saved snapshot; no automatic rollback. This does not revoke grants on other mailboxes. Do not reset trace permissions with this helper.
+Use one Apply invocation, not both. The script saves a private snapshot and log under `[Output] LogDirectory/permissions-rebuild` by default, removes existing monitor-owned read/read-write assignments and its dedicated scope, recreates the single-mailbox scope and three ReadWrite assignments, verifies/enables target IMAP and checks direct FullAccess. It retains the SP registration and Entra permissions. Existing mailbox-app permissions may be temporarily unavailable while rebuilding or propagating. Unexpected/partial failures require inspection of the saved snapshot; no automatic rollback. This does not revoke grants on other mailboxes. Do not reset trace permissions with this helper.
 
 ### 7.2 Change the monitored mailbox
 
@@ -398,7 +400,7 @@ Connect-ExchangeOnline -Prefix Cloud
 .\Set-MonitorMailbox.ps1 -ConfigPath .\config.ini -Mailbox 'new-monitor@example.com' -Apply
 ```
 
-The helper replaces the filter on the existing dedicated scope, grants new explicit IMAP FullAccess if missing, verifies the scope and RBAC, and prints the new mailbox settings. It does not edit the INI automatically. If the scope or required roles are missing, use the initial setup/reset procedure before switching. Update the real INI with the printed address/GUID. Reconfirm `SMTP.FromAddress` authorization; it is independent of the mailbox recipient.
+When the requested address matches the configured mailbox, its directory object ID must also match. Supply a different primary address with `-Mailbox` for an intentional switch. The helper replaces the filter on the existing dedicated scope, grants new explicit IMAP FullAccess if missing, verifies the scope and RBAC, and prints the new mailbox settings. It does not edit the INI automatically. If the scope or required roles are missing, use the initial setup/reset procedure before switching. Update the real INI with the printed address/GUID. Reconfirm `SMTP.FromAddress` authorization; it is independent of the mailbox recipient.
 
 Manual commands if not using the helper (verify scope is dedicated, record old filter and verify the registered app first):
 
@@ -458,7 +460,7 @@ Create a dedicated account and paths for a **new installation**. Use the existin
 sudo useradd --system --user-group --create-home --home-dir /var/lib/mailflow-monitor --shell /usr/sbin/nologin mailflow
 sudo install -d -o root -g mailflow -m 0750 /opt/mailflow-monitor
 mkdir -p ./mailflow-release
-unzip MailFlow-Monitor-v4.6.0.zip -d ./mailflow-release
+unzip MailFlow-Monitor-v4.6.1.zip -d ./mailflow-release
 sudo cp -a ./mailflow-release/. /opt/mailflow-monitor/
 sudo chown -R root:mailflow /opt/mailflow-monitor
 sudo chmod -R u=rwX,g=rX,o= /opt/mailflow-monitor
@@ -589,7 +591,8 @@ $bytes = [Text.Encoding]::UTF8.GetBytes($source)
 | Graph token works, Graph returns 403 | Mailbox GUID, registered enterprise app ID, scope/role assignment and server-side cache. Run PS5.1 permission diagnostic. Do not add broad Graph permissions. |
 | IMAP authentication failure | IMAP.AccessAsApp admin consent, direct FullAccess, enabled mailbox, TCP/TLS and OAuth audience. |
 | GraphMail times out after Graph Inbox access passes | Read the run’s private Graph request and polling events in section 5. Confirm which stage timed out and whether Graph saw a candidate. |
-| IMAP retrieval failure after login | Inspect IMAP polling command/error ID and script line in private log; no permission reset if Inbox auth passed. Graph cleanup remains independent. |
+| IMAP retrieval failure after login | Check the private log for `CommandRejected` on SEARCH or FETCH. The recent-header scan can still verify the probe. `AmbiguousHeaders` indicates duplicate Subject or Message-ID headers. Graph cleanup remains independent. |
+| TransportDetails failed while TraceQuery passed | Check the private log for a failed or incomplete detail request. An event without a type invalidates the sample. Complete delivery counts remain available. |
 | Trace 401/403 | Run `Test-MessageTraceApi.ps1` with the monitor’s configuration. Check the failed request’s operation and Graph request ID. See section 5 for dedicated trace app setup and consent. |
 | Trace 429 | Review the private backoff and tenant-wide usage. Adjust scheduling or detail sampling. Size the page budget for tenant volume in the interval and any older pending rechecks. |
 | Tenant KPIs show No traffic observed | The successful list returned no visible recipient deliveries for the displayed period. Check the same time range in message trace and allow for reporting latency. |
@@ -607,7 +610,7 @@ $bytes = [Text.Encoding]::UTF8.GetBytes($source)
 .\Test-ExoMonitorPermissions-PS51-v1.2.ps1 -AdminChecks
 ```
 
-Supply `[Administration] SpObjectId` or `-SpObjectId` for the PS5.1 diagnostic, and the configured management scope name for `-AdminChecks`. The diagnostic checks the mailbox app, not the new trace app. Use the Message Trace API diagnostic below to test the dedicated trace app. Diagnostic reports are private. `Test-SmtpDiagnostics.ps1` submits a diagnostic email unless `-ConnectivityOnly` is specified; that email is not automatically deleted. After changing a mailbox, validate its correct ObjectId and permit RBAC propagation.
+Supply `[Administration] SpObjectId` or `-SpObjectId` for the PS5.1 diagnostic, and the configured management scope name for `-AdminChecks`. The diagnostic checks the mailbox app, not the new trace app. Use the Message Trace API diagnostic below to test the dedicated trace app. Keep `lib/AdminConfig.ps1` with the permissions diagnostic. Reports go to `exo-permissions` under the configured private log directory. Both the permissions and SMTP diagnostics use the parent of `HtmlOutputPath` as the public directory when set. `Test-SmtpDiagnostics.ps1` submits a diagnostic email unless `-ConnectivityOnly` is specified; that email is not automatically deleted. After changing a mailbox, validate its correct ObjectId and permit RBAC propagation.
 
 ### Debug the Exchange Online Message Trace API
 
@@ -637,6 +640,8 @@ The diagnostic writes its private JSON report under `[Output] LogDirectory/messa
 | 5 | A local configuration or report-writing error occurred. |
 
 ### Scheduled monitor exit codes
+
+The monitor renders the dashboard before publishing the new status. If rendering fails, the monitor attempts to write a failed `status.json` with the previous successful delivery time. The HTML page may still show an earlier run. Check `FinishedUtc` and the scheduler exit code if the output directory becomes unwritable.
 
 | Exit code | Meaning |
 |---:|---|

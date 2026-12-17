@@ -171,7 +171,12 @@ try {
     $to = Get-IniAddress Mailbox Address
     $root = [IO.Path]::GetDirectoryName($config)
     $logRoot = [IO.Path]::GetFullPath((Get-IniValue Output LogDirectory 'log'),$root)
-    $statusRoot = [IO.Path]::GetFullPath((Get-IniValue Output StatusDirectory 'status'),$root)
+    $htmlPath = Get-IniValue Output HtmlOutputPath
+    $statusRoot = if ($htmlPath) {
+        [IO.Path]::GetDirectoryName([IO.Path]::GetFullPath($htmlPath,$root))
+    } else {
+        [IO.Path]::GetFullPath((Get-IniValue Output StatusDirectory 'status'),$root)
+    }
     $diagDirectory = Join-Path $logRoot 'smtp-diag'
     foreach ($path in @($logRoot,$statusRoot,$diagDirectory)) { Assert-NoReparsePoint $path }
     if ((Test-WithinPath $logRoot $statusRoot) -or (Test-WithinPath $statusRoot $logRoot) -or (Test-WithinPath $config $statusRoot)) { throw [SmtpDiagnosticConfigurationException]::new('Public status and private configuration/logs must be in separate directory trees.') }

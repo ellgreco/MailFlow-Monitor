@@ -104,9 +104,11 @@ SPF checks validate the published record's presence, uniqueness and supported sy
 
 ## Upgrade
 
+[Version 4.6.1 release notes](docs/RELEASE-4.6.1.md) cover monitoring fixes and private diagnostic output. Check that `[Trace] StuckAfterMinutes` is between 5 and 60 before upgrading.
+
 [Version 4.6.0 release notes](docs/RELEASE-4.6.0.md) describe optional domain DNS monitoring. DNS stays disabled when upgrading an existing INI without a `[DNS]` section.
 
-Extract a new release into a temporary directory, then replace the application scripts, complete `lib/` directory, deployment files and documentation. Include `lib/DnsMonitoring.ps1` and `lib/DnsResolver.cs`. Use the existing private `config.ini` and retained reports. Validate the configuration before the next scheduled run. The operations guide includes the version-specific upgrade steps. [Upgrade instructions](docs/OPERATIONS.md#1-upgrade-to-460)
+Extract a new release into a temporary directory, then replace the application scripts, complete `lib/` directory, deployment files and documentation. Include `lib/DnsMonitoring.ps1` and `lib/DnsResolver.cs`. Use the existing private `config.ini` and retained reports. Validate the configuration before the next scheduled run. The operations guide includes the version-specific upgrade steps. [Upgrade instructions](docs/OPERATIONS.md#1-upgrade-to-461)
 
 ## Tests and releases
 

@@ -45,8 +45,8 @@ function Get-TransportTraceWindow([datetimeoffset]$RunStarted) {
 function Get-TraceWindowUri($Window,[bool]$OnlyPending) {
     # Graph supports ge/le. Exclude exactly End locally to avoid double-counting
     # boundary deliveries in adjacent half-open intervals.
-    $start = $Window.Start.ToString('yyyy-MM-ddTHH:mm:ssZ')
-    $end = $Window.End.ToString('yyyy-MM-ddTHH:mm:ssZ')
+    $start = $Window.Start.ToString('yyyy-MM-ddTHH:mm:ssZ',[Globalization.CultureInfo]::InvariantCulture)
+    $end = $Window.End.ToString('yyyy-MM-ddTHH:mm:ssZ',[Globalization.CultureInfo]::InvariantCulture)
     $filter = "receivedDateTime ge $start and receivedDateTime le $end"
     if ($OnlyPending) { $filter += " and status eq 'pending'" }
     return 'https://graph.microsoft.com/v1.0/admin/exchange/tracing/messageTraces?$top=5000&$filter=' + [uri]::EscapeDataString($filter)
@@ -175,7 +175,10 @@ function Get-TenantDetailSample([hashtable]$Rows,[string]$Token) {
         if (-not $response.value.Count) { continue }
         $deferred=$false; $connector=$false; $deliveredAt=$null
         foreach ($event in $response.value) {
-            $kind = [string]$event.event
+            if ($event.event -isnot [string] -or [string]::IsNullOrWhiteSpace($event.event)) {
+                throw 'Trace detail event missing its type.'
+            }
+            $kind = $event.event
             if ($kind -in @('Defer','Deferred')) { $deferred=$true }
             if ($kind -in @('Fail','Failed','Defer','Deferred') -and
                 ([string]$event.description+' '+[string]$event.action) -match '(?i)\b(connector|TLS|certificate|routing|smart host|smarthost)\b') { $connector=$true }

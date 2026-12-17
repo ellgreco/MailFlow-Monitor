@@ -56,6 +56,9 @@ $target = & $commands['Get-Mailbox'] -Identity $Mailbox -ErrorAction Stop
 if (@($target).Count -ne 1) { throw 'Mailbox must resolve uniquely.' }
 $targetId = [guid]$target.ExternalDirectoryObjectId
 if ($targetId -eq [guid]::Empty) { throw 'Mailbox object ID missing.' }
+if ($ConfigPath -and $Mailbox -eq $metadata.Mailbox -and $targetId -ne $metadata.MailboxId) {
+    throw 'The configured mailbox address resolves to a different object ID. Verify the mailbox before changing permissions.'
+}
 if ([string]$target.PrimarySmtpAddress -ne $Mailbox) {
     throw 'Use the target mailbox primary SMTP address.'
 }

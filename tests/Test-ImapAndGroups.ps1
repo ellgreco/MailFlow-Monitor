@@ -77,6 +77,24 @@ Assert-Equal (Test-ImapHeaders @(@{UID='2';Header="Subject: $subject`r`nMessage-
 $encoded = '=?UTF-8?B?' + [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($subject)) + '?='
 Assert-Equal (Convert-ImapSubject $encoded) $subject 'RFC 2047 base64 subject'
 Assert-Equal (Convert-ImapSubject '=?UTF-8?Q?SMTP_MAILFLOW=2DTEST?=') 'SMTP MAILFLOW-TEST' 'RFC 2047 quoted subject'
+foreach ($extra in @("Subject: $subject", 'Message-ID: <another@example.com>')) {
+    Assert-Equal (Test-ImapHeaders @(@{UID='3';Header="$extra`r`n$header"}) 'Fixture') 'Mismatch' 'Ambiguous probe headers'
+}
+Assert-Equal (Test-ImapHeaders @(@{UID='4';Header="Subject: $subject`r`n"}) 'Fixture') 'Mismatch' 'Missing Message-ID'
+# A rejected lookup must not silently turn into a delivery timeout.
+foreach ($transcript in @(
+    "* 0 EXISTS`r`nA0001 OK EXAMINE`r`nA0002 NO denied`r`nA0003 BAD denied`r`n"
+    "* 1 EXISTS`r`nA0001 OK EXAMINE`r`n* SEARCH 42`r`nA0002 OK SEARCH`r`nA0003 NO denied`r`n* SEARCH`r`nA0004 OK SEARCH`r`nA0005 OK FETCH`r`n"
+)) {
+    try {
+        $null=Find-ImapProbe (New-Transcript $transcript)
+        throw 'Rejected command was ignored.'
+    } catch {
+        Assert-Equal $_.Exception.Data['ImapFailureCode'] 'CommandRejected' 'Rejected IMAP lookup'
+    }
+}
+$c = New-Transcript "* 1 EXISTS`r`nA0001 OK EXAMINE`r`nA0002 NO denied`r`nA0003 BAD denied`r`n* 1 FETCH (UID 90 BODY[HEADER.FIELDS (SUBJECT MESSAGE-ID)] {$($header.Length)}`r`n$header)`r`nA0004 OK FETCH`r`n"
+Assert-Equal (Find-ImapProbe $c) 'Found' 'Fallback after rejected search'
 # Empty SEARCH results followed by direct bounded header FETCH, using a single connection.
 $c = New-Transcript ("* 80 EXISTS`r`nA0001 OK EXAMINE`r`n* SEARCH`r`nA0002 OK SEARCH`r`n* SEARCH`r`nA0003 OK SEARCH`r`n* 80 FETCH (UID 90 BODY[HEADER.FIELDS (SUBJECT MESSAGE-ID)] {$($header.Length)}`r`n$header)`r`nA0004 OK FETCH`r`n")
 Assert-Equal (Find-ImapProbe $c) 'Found' 'Fallback finds probe'
